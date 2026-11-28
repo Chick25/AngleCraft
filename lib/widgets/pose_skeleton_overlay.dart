@@ -1,7 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
+
+import '../services/pose_matching_service.dart';
 
 class PoseSkeletonOverlay extends StatelessWidget {
   final Pose pose;
@@ -9,6 +13,7 @@ class PoseSkeletonOverlay extends StatelessWidget {
   final InputImageRotation rotation;
   final CameraLensDirection lensDirection;
   final bool isMatched;
+  final List<JointCorrection> corrections;
 
   const PoseSkeletonOverlay({
     super.key,
@@ -17,6 +22,7 @@ class PoseSkeletonOverlay extends StatelessWidget {
     required this.rotation,
     required this.lensDirection,
     required this.isMatched,
+    this.corrections = const [],
   });
 
   @override
@@ -27,6 +33,7 @@ class PoseSkeletonOverlay extends StatelessWidget {
       rotation: rotation,
       lensDirection: lensDirection,
       isMatched: isMatched,
+      corrections: corrections,
     ),
   );
 }
@@ -37,6 +44,7 @@ class _PoseSkeletonPainter extends CustomPainter {
   final InputImageRotation rotation;
   final CameraLensDirection lensDirection;
   final bool isMatched;
+  final List<JointCorrection> corrections;
 
   const _PoseSkeletonPainter({
     required this.pose,
@@ -44,6 +52,7 @@ class _PoseSkeletonPainter extends CustomPainter {
     required this.rotation,
     required this.lensDirection,
     required this.isMatched,
+    required this.corrections,
   });
 
   static const _connections = <(PoseLandmarkType, PoseLandmarkType)>[
@@ -63,12 +72,9 @@ class _PoseSkeletonPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final color = isMatched ? Colors.greenAccent : Colors.yellowAccent;
-    final linePaint = Paint()
-      ..color = color
-      ..strokeWidth = size.shortestSide * 0.008
-      ..strokeCap = StrokeCap.round;
-    final pointPaint = Paint()..color = color;
+    final correctionsByJoint = {
+      for (final correction in corrections) correction.joint: correction,
+    };
 
     for (final (firstType, secondType) in _connections) {
       final first = pose.landmarks[firstType];
@@ -79,21 +85,79 @@ class _PoseSkeletonPainter extends CustomPainter {
           second.likelihood < 0.35) {
         continue;
       }
+      final firstPoint = _translate(Offset(first.x, first.y), size);
+      final secondPoint = _translate(Offset(second.x, second.y), size);
+      final color = _jointColor(firstType, correctionsByJoint);
       canvas.drawLine(
-        _translate(Offset(first.x, first.y), size),
-        _translate(Offset(second.x, second.y), size),
-        linePaint,
+        firstPoint,
+        secondPoint,
+        Paint()
+          ..color = color
+          ..strokeWidth = size.shortestSide * 0.008
+          ..strokeCap = StrokeCap.round,
       );
     }
 
-    for (final landmark in pose.landmarks.values) {
+    for (final entry in pose.landmarks.entries) {
+      final landmark = entry.value;
       if (landmark.likelihood < 0.35) continue;
       canvas.drawCircle(
         _translate(Offset(landmark.x, landmark.y), size),
         size.shortestSide * 0.012,
-        pointPaint,
+        Paint()..color = _jointColor(entry.key, correctionsByJoint),
       );
     }
+
+    for (final correction in corrections) {
+      final landmark = pose.landmarks[correction.joint];
+      if (landmark == null || landmark.likelihood < 0.35) continue;
+      final start = _translate(Offset(landmark.x, landmark.y), size);
+      final rawEnd = _translate(
+        Offset(
+          landmark.x + correction.delta.dx,
+          landmark.y + correction.delta.dy,
+        ),
+        size,
+      );
+      final vector = rawEnd - start;
+      if (vector.distance < 1) continue;
+      final maximumLength = size.shortestSide * 0.16;
+      final end =
+          start +
+          vector * (math.min(vector.distance, maximumLength) / vector.distance);
+      final color = _jointColor(correction.joint, correctionsByJoint);
+      final arrowPaint = Paint()
+        ..color = color
+        ..strokeWidth = size.shortestSide * 0.006
+        ..strokeCap = StrokeCap.round;
+      final unit = (end - start) / (end - start).distance;
+      final headLength = size.shortestSide * 0.025;
+      final perpendicular = Offset(-unit.dy, unit.dx);
+      canvas
+        ..drawLine(start, end, arrowPaint)
+        ..drawLine(
+          end,
+          end - unit * headLength + perpendicular * headLength * 0.55,
+          arrowPaint,
+        )
+        ..drawLine(
+          end,
+          end - unit * headLength - perpendicular * headLength * 0.55,
+          arrowPaint,
+        );
+    }
+  }
+
+  Color _jointColor(
+    PoseLandmarkType joint,
+    Map<PoseLandmarkType, JointCorrection> correctionsByJoint,
+  ) {
+    if (isMatched) return Colors.greenAccent;
+    final correction = correctionsByJoint[joint];
+    if (correction == null) return Colors.greenAccent;
+    if (correction.proximity >= 0.75) return Colors.greenAccent;
+    if (correction.proximity >= 0.4) return Colors.yellowAccent;
+    return Colors.deepOrangeAccent;
   }
 
   Offset _translate(Offset point, Size canvasSize) {
@@ -129,5 +193,6 @@ class _PoseSkeletonPainter extends CustomPainter {
       oldDelegate.imageSize != imageSize ||
       oldDelegate.rotation != rotation ||
       oldDelegate.lensDirection != lensDirection ||
-      oldDelegate.isMatched != isMatched;
+      oldDelegate.isMatched != isMatched ||
+      !listEquals(oldDelegate.corrections, corrections);
 }

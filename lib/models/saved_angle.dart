@@ -40,6 +40,7 @@ class SavedAngle {
   final double gridOpacity;
   final double ghostOpacity;
   final GhostTransform ghostTransform;
+  final double? targetTiltDegrees;
   final bool isFavorite;
 
   const SavedAngle({
@@ -54,6 +55,7 @@ class SavedAngle {
     this.gridOpacity = 0.72,
     this.ghostOpacity = 0.4,
     this.ghostTransform = const GhostTransform(),
+    this.targetTiltDegrees,
     this.isFavorite = false,
   });
 
@@ -62,6 +64,7 @@ class SavedAngle {
     bool? isFavorite,
     String? photoPath,
     String? ghostImagePath,
+    double? targetTiltDegrees,
   }) {
     return SavedAngle(
       id: id,
@@ -75,6 +78,7 @@ class SavedAngle {
       gridOpacity: gridOpacity,
       ghostOpacity: ghostOpacity,
       ghostTransform: ghostTransform,
+      targetTiltDegrees: targetTiltDegrees ?? this.targetTiltDegrees,
       isFavorite: isFavorite ?? this.isFavorite,
     );
   }
@@ -91,6 +95,7 @@ class SavedAngle {
     'gridOpacity': gridOpacity,
     'ghostOpacity': ghostOpacity,
     'ghostTransform': ghostTransform.toMap(),
+    'targetTiltDegrees': targetTiltDegrees,
     'isFavorite': isFavorite,
   };
 
@@ -111,6 +116,7 @@ class SavedAngle {
       ghostTransform: GhostTransform.fromMap(
         map['ghostTransform'] as Map<dynamic, dynamic>?,
       ),
+      targetTiltDegrees: (map['targetTiltDegrees'] as num?)?.toDouble(),
       isFavorite: map['isFavorite'] as bool? ?? false,
     );
   }

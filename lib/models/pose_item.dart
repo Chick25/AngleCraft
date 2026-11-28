@@ -31,6 +31,7 @@ class PoseItem {
   final PoseStyle style;
   final Map<String, Offset>? customLandmarks;
   final bool landmarksAreViewerRelative;
+  final double? recommendedTiltDegrees;
 
   const PoseItem({
     required this.id,
@@ -40,6 +41,7 @@ class PoseItem {
     required this.style,
     this.customLandmarks,
     this.landmarksAreViewerRelative = false,
+    this.recommendedTiltDegrees,
   });
 
   bool get isCustom => customLandmarks != null;
@@ -51,6 +53,7 @@ class PoseItem {
     'category': category.name,
     'style': style.name,
     'landmarksAreViewerRelative': landmarksAreViewerRelative,
+    'recommendedTiltDegrees': recommendedTiltDegrees,
     'customLandmarks': customLandmarks?.map(
       (name, point) => MapEntry(name, [point.dx, point.dy]),
     ),
@@ -77,6 +80,8 @@ class PoseItem {
       landmarksAreViewerRelative:
           map['landmarksAreViewerRelative'] as bool? ??
           id.startsWith('custom-'),
+      recommendedTiltDegrees: (map['recommendedTiltDegrees'] as num?)
+          ?.toDouble(),
     );
   }
 }

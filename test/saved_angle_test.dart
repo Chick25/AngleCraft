@@ -21,6 +21,7 @@ void main() {
         scale: 1.4,
         rotation: 0.2,
       ),
+      targetTiltDegrees: -12,
       isFavorite: true,
     );
 
@@ -40,6 +41,7 @@ void main() {
     expect(restored.ghostTransform.offsetY, -12);
     expect(restored.ghostTransform.scale, 1.4);
     expect(restored.ghostTransform.rotation, 0.2);
+    expect(restored.targetTiltDegrees, -12);
     expect(restored.isFavorite, isTrue);
   });
 
@@ -53,5 +55,6 @@ void main() {
     expect(restored.isGridVisible, isTrue);
     expect(restored.ghostTransform.scale, 1);
     expect(restored.isFavorite, isFalse);
+    expect(restored.targetTiltDegrees, isNull);
   });
 }

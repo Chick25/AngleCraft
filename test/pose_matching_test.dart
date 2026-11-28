@@ -81,6 +81,51 @@ void main() {
 
     expect(result.isMatched, isFalse);
     expect(result.feedback, contains('đưa bàn tay về phía hông'));
+    expect(result.corrections, isNotEmpty);
+    expect(result.corrections.first.label, contains('Cổ tay'));
+  });
+
+  test('applies the selected score threshold to custom poses', () {
+    final targetLandmarks = PoseMatchingService.customLandmarksFromPose(
+      standingPose,
+    )!;
+    final target = PoseItem(
+      id: 'threshold-target',
+      title: 'Target',
+      description: 'Threshold test',
+      category: PoseCategory.travel,
+      style: PoseStyle.standing,
+      customLandmarks: targetLandmarks,
+    );
+    final detectedPoints = {
+      for (final entry in targetLandmarks.entries)
+        PoseLandmarkType.values.byName(entry.key): (
+          entry.value.dx * 100,
+          entry.value.dy * 100,
+        ),
+    };
+    detectedPoints[PoseLandmarkType.leftElbow] = (
+      detectedPoints[PoseLandmarkType.leftElbow]!.$1 + 12,
+      detectedPoints[PoseLandmarkType.leftElbow]!.$2,
+    );
+    final pose = _createPose(detectedPoints);
+
+    final easy = PoseMatchingService.evaluate(
+      pose,
+      target,
+      matchThreshold: PoseMatchDifficulty.easy.threshold,
+    );
+    final hard = PoseMatchingService.evaluate(
+      pose,
+      target,
+      matchThreshold: PoseMatchDifficulty.hard.threshold,
+    );
+
+    expect(easy.score, greaterThanOrEqualTo(75));
+    expect(easy.score, lessThan(92));
+    expect(easy.isMatched, isTrue);
+    expect(hard.isMatched, isFalse);
+    expect(hard.corrections, isNotEmpty);
   });
 
   test('reports unsupported styles instead of pretending they match', () {
@@ -392,6 +437,7 @@ void main() {
       description: 'Custom skeleton',
       category: PoseCategory.travel,
       style: PoseStyle.standing,
+      recommendedTiltDegrees: -12,
       customLandmarks: {
         'nose': Offset(0.5, 0.1),
         'leftShoulder': Offset(0.4, 0.23),
@@ -407,6 +453,7 @@ void main() {
     expect(restored.id, customPose.id);
     expect(restored.title, customPose.title);
     expect(restored.customLandmarks, customPose.customLandmarks);
+    expect(restored.recommendedTiltDegrees, -12);
 
     final legacyMap = Map<String, dynamic>.from(customPose.toMap())
       ..remove('landmarksAreViewerRelative');

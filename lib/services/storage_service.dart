@@ -15,6 +15,8 @@ class StorageService {
   static Box<dynamic> get _customPosesBox =>
       Hive.box<dynamic>(customPosesBoxName);
 
+  static const _settingsPrefix = 'setting.';
+
   static Future<void> init() async {
     await Hive.initFlutter();
     if (!Hive.isBoxOpen(boxName)) {
@@ -64,6 +66,25 @@ class StorageService {
       throw ArgumentError.value(pose.id, 'pose', 'Không phải dáng tùy chỉnh.');
     }
     await _customPosesBox.delete(pose.id);
+  }
+
+  static T? getSetting<T>(String key) {
+    if (!Hive.isBoxOpen(boxName)) {
+      throw StateError(
+        'StorageService.init() must run before reading settings.',
+      );
+    }
+    final value = _box.get('$_settingsPrefix$key');
+    return value is T ? value : null;
+  }
+
+  static Future<void> setSetting(String key, Object value) async {
+    if (!Hive.isBoxOpen(boxName)) {
+      throw StateError(
+        'StorageService.init() must run before saving settings.',
+      );
+    }
+    await _box.put('$_settingsPrefix$key', value);
   }
 
   static List<SavedAngle> getAllSavedAngles() {

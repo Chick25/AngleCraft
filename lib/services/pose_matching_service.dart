@@ -5,25 +5,64 @@ import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
 
 import '../models/pose_item.dart';
 
+enum PoseMatchDifficulty {
+  easy(75, 'Dễ'),
+  medium(85, 'Trung bình'),
+  hard(92, 'Khó');
+
+  final int threshold;
+  final String label;
+
+  const PoseMatchDifficulty(this.threshold, this.label);
+}
+
 class PoseMatchResult {
   final bool isSupported;
   final bool isMatched;
   final int score;
   final String feedback;
+  final List<JointCorrection> corrections;
 
   const PoseMatchResult({
     required this.isSupported,
     required this.isMatched,
     required this.score,
     required this.feedback,
+    this.corrections = const [],
   });
+}
+
+class JointCorrection {
+  final PoseLandmarkType joint;
+  final Offset delta;
+  final double proximity;
+
+  const JointCorrection({
+    required this.joint,
+    required this.delta,
+    required this.proximity,
+  });
+
+  String get label {
+    final side = joint.name.startsWith('left')
+        ? 'trái'
+        : joint.name.startsWith('right')
+        ? 'phải'
+        : '';
+    final name = switch (joint) {
+      PoseLandmarkType.leftElbow || PoseLandmarkType.rightElbow => 'Khuỷu tay',
+      PoseLandmarkType.leftWrist || PoseLandmarkType.rightWrist => 'Cổ tay',
+      PoseLandmarkType.leftKnee || PoseLandmarkType.rightKnee => 'Đầu gối',
+      _ => 'Khớp',
+    };
+    return side.isEmpty ? name : '$name $side';
+  }
 }
 
 class PoseMatchingService {
   static const _confidenceThreshold = 0.5;
   static const _minimumCustomLandmarkCount = 6;
   static const _minimumCustomCoverage = 0.6;
-  static const _customMatchDistance = 0.06;
   static const _customScoreDistance = 0.18;
   static const _bodyLandmarks = [
     PoseLandmarkType.leftShoulder,
@@ -78,7 +117,11 @@ class PoseMatchingService {
     return _normalizePoints(points);
   }
 
-  static PoseMatchResult evaluate(Pose? pose, PoseItem target) {
+  static PoseMatchResult evaluate(
+    Pose? pose,
+    PoseItem target, {
+    int matchThreshold = 85,
+  }) {
     if (!supports(target)) {
       return const PoseMatchResult(
         isSupported: false,
@@ -96,7 +139,9 @@ class PoseMatchingService {
       );
     }
 
-    if (target.isCustom) return _evaluateCustom(pose, target);
+    if (target.isCustom) {
+      return _evaluateCustom(pose, target, matchThreshold);
+    }
 
     final landmarks = pose.landmarks;
     final leftElbow = _jointAngle(
@@ -113,12 +158,21 @@ class PoseMatchingService {
     );
 
     if (target.style == PoseStyle.handOnHip) {
-      return _evaluateHandOnHip(landmarks, leftElbow, rightElbow);
+      return _evaluateHandOnHip(
+        landmarks,
+        leftElbow,
+        rightElbow,
+        matchThreshold,
+      );
     }
-    return _evaluateStanding(landmarks, leftElbow, rightElbow);
+    return _evaluateStanding(landmarks, leftElbow, rightElbow, matchThreshold);
   }
 
-  static PoseMatchResult _evaluateCustom(Pose pose, PoseItem target) {
+  static PoseMatchResult _evaluateCustom(
+    Pose pose,
+    PoseItem target,
+    int matchThreshold,
+  ) {
     final targetLandmarks = target.customLandmarks!;
     final matchedPoints = <String, (Offset, Offset)>{};
     for (final entry in targetLandmarks.entries) {
@@ -171,6 +225,7 @@ class PoseMatchingService {
       for (final entry in matchedPoints.entries) entry.key: entry.value.$2,
     };
     final alignedPoints = _alignToTarget(targetPoints, detectedPoints);
+    final alignmentScale = _alignmentScale(targetPoints, detectedPoints);
     final targetWidth = _range(targetPoints.values, (point) => point.dx);
     final targetHeight = _range(targetPoints.values, (point) => point.dy);
     final targetDiagonal = math.sqrt(
@@ -197,7 +252,32 @@ class PoseMatchingService {
     final score = (100 * (1 - meanDistance / _customScoreDistance))
         .round()
         .clamp(0, 100);
-    final isMatched = meanDistance <= _customMatchDistance;
+    final isMatched = score >= matchThreshold;
+    final corrections = <JointCorrection>[];
+    if (!isMatched && alignmentScale > 0) {
+      for (final entry in matchedPoints.entries) {
+        final difference = targetPoints[entry.key]! - alignedPoints[entry.key]!;
+        final normalizedDistance = difference.distance / targetDiagonal;
+        if (normalizedDistance < 0.008) continue;
+        final type = PoseLandmarkType.values.byName(entry.key);
+        final detectedType = target.landmarksAreViewerRelative
+            ? _oppositeSideLandmarks[type] ?? type
+            : type;
+        corrections.add(
+          JointCorrection(
+            joint: detectedType,
+            delta: difference / alignmentScale,
+            proximity: (1 - normalizedDistance / _customScoreDistance).clamp(
+              0.0,
+              1.0,
+            ),
+          ),
+        );
+      }
+      corrections.sort(
+        (first, second) => first.proximity.compareTo(second.proximity),
+      );
+    }
 
     return PoseMatchResult(
       isSupported: true,
@@ -206,7 +286,28 @@ class PoseMatchingService {
       feedback: isMatched
           ? 'Dáng gần khớp ảnh mẫu, hãy giữ ổn định!'
           : 'Điều chỉnh tay và chân theo khung dáng mờ.',
+      corrections: corrections,
     );
+  }
+
+  static double _alignmentScale(
+    Map<String, Offset> target,
+    Map<String, Offset> detected,
+  ) {
+    final targetCenter = _center(target.values);
+    final detectedCenter = _center(detected.values);
+    var numerator = 0.0;
+    var denominator = 0.0;
+    for (final key in target.keys) {
+      final targetOffset = target[key]! - targetCenter;
+      final detectedOffset = detected[key]! - detectedCenter;
+      numerator +=
+          targetOffset.dx * detectedOffset.dx +
+          targetOffset.dy * detectedOffset.dy;
+      denominator += detectedOffset.distanceSquared;
+    }
+    if (denominator == 0) return 0;
+    return (numerator / denominator).clamp(0.0, double.infinity);
   }
 
   static Map<String, Offset> _alignToTarget(
@@ -272,6 +373,7 @@ class PoseMatchingService {
     Map<PoseLandmarkType, PoseLandmark> landmarks,
     double? leftElbow,
     double? rightElbow,
+    int matchThreshold,
   ) {
     final elbows = [leftElbow, rightElbow].whereType<double>().toList();
     if (elbows.length < 2) {
@@ -308,18 +410,56 @@ class PoseMatchingService {
     final armsStraight = elbows.every((angle) => angle >= 135);
     final legsStraight = knees.every((angle) => angle >= 140);
     final elbowScore = _angleScore(elbows, 165, 35);
-    final kneeScore = _angleScore(knees, 170, 35);
+    final kneeScore = _angleScore(knees, 180, 35);
     final score = ((elbowScore + kneeScore) / 2).round();
+    final isMatched = score >= matchThreshold;
+    final corrections = <JointCorrection>[];
+    if (!isMatched) {
+      corrections.addAll(
+        [
+          _straightenJointCorrection(
+            landmarks,
+            PoseLandmarkType.leftShoulder,
+            PoseLandmarkType.leftElbow,
+            PoseLandmarkType.leftWrist,
+          ),
+          _straightenJointCorrection(
+            landmarks,
+            PoseLandmarkType.rightShoulder,
+            PoseLandmarkType.rightElbow,
+            PoseLandmarkType.rightWrist,
+          ),
+          _straightenJointCorrection(
+            landmarks,
+            PoseLandmarkType.leftHip,
+            PoseLandmarkType.leftKnee,
+            PoseLandmarkType.leftAnkle,
+          ),
+          _straightenJointCorrection(
+            landmarks,
+            PoseLandmarkType.rightHip,
+            PoseLandmarkType.rightKnee,
+            PoseLandmarkType.rightAnkle,
+          ),
+        ].whereType<JointCorrection>(),
+      );
+      corrections.sort(
+        (first, second) => first.proximity.compareTo(second.proximity),
+      );
+    }
 
     return PoseMatchResult(
       isSupported: true,
-      isMatched: armsStraight && legsStraight,
+      isMatched: isMatched,
       score: score,
-      feedback: armsStraight
+      feedback: isMatched
+          ? 'Giữ dáng, gần khớp rồi!'
+          : armsStraight
           ? legsStraight
                 ? 'Giữ dáng, gần khớp rồi!'
                 : 'Duỗi chân nhẹ và giữ người thẳng.'
           : 'Thả hai tay tự nhiên dọc theo thân người.',
+      corrections: corrections,
     );
   }
 
@@ -327,6 +467,7 @@ class PoseMatchingService {
     Map<PoseLandmarkType, PoseLandmark> landmarks,
     double? leftElbow,
     double? rightElbow,
+    int matchThreshold,
   ) {
     final torsoLengths = [
       _distance(
@@ -397,14 +538,129 @@ class PoseMatchingService {
         : scores
               .reduce((first, second) => math.max(first, second).toDouble())
               .round();
+    final corrections = <JointCorrection>[];
+    if (score < matchThreshold) {
+      for (final (wristType, hipType, elbowType, elbowAngle, scoreIndex) in [
+        (
+          PoseLandmarkType.leftWrist,
+          PoseLandmarkType.leftHip,
+          PoseLandmarkType.leftElbow,
+          leftElbow,
+          0,
+        ),
+        (
+          PoseLandmarkType.rightWrist,
+          PoseLandmarkType.rightHip,
+          PoseLandmarkType.rightElbow,
+          rightElbow,
+          1,
+        ),
+      ]) {
+        final wrist = _point(landmarks, wristType);
+        final hip = _point(landmarks, hipType);
+        final shoulderType = wristType == PoseLandmarkType.leftWrist
+            ? PoseLandmarkType.leftShoulder
+            : PoseLandmarkType.rightShoulder;
+        final shoulder = _point(landmarks, shoulderType);
+        final elbow = _point(landmarks, elbowType);
+        if (wrist == null || hip == null || elbowAngle == null) continue;
+        final wristDistance = (wrist - hip).distance;
+        final allowedWristDistance = torsoLength * 0.35;
+        if (wristDistance > allowedWristDistance) {
+          final target =
+              hip + (wrist - hip) * (allowedWristDistance / wristDistance);
+          corrections.add(
+            JointCorrection(
+              joint: wristType,
+              delta: target - wrist,
+              proximity: (scores[scoreIndex] / 100).clamp(0.0, 1.0),
+            ),
+          );
+        }
+        if (elbowAngle < 90 || elbowAngle > 155) {
+          if (shoulder != null && elbow != null) {
+            final bend = _bendJointCorrection(
+              shoulder,
+              elbow,
+              wrist,
+              elbowType,
+            );
+            if (bend != null) corrections.add(bend);
+          }
+        }
+      }
+      corrections.sort(
+        (first, second) => first.proximity.compareTo(second.proximity),
+      );
+    }
 
     return PoseMatchResult(
       isSupported: true,
-      isMatched: matched,
+      isMatched: score >= matchThreshold,
       score: score,
-      feedback: matched
+      feedback: score >= matchThreshold
           ? 'Đẹp rồi! Giữ tay ở hông.'
           : 'Gập một tay và đưa bàn tay về phía hông.',
+      corrections: corrections,
+    );
+  }
+
+  static JointCorrection? _straightenJointCorrection(
+    Map<PoseLandmarkType, PoseLandmark> landmarks,
+    PoseLandmarkType firstType,
+    PoseLandmarkType jointType,
+    PoseLandmarkType lastType,
+  ) {
+    final first = _point(landmarks, firstType);
+    final joint = _point(landmarks, jointType);
+    final last = _point(landmarks, lastType);
+    if (first == null || joint == null || last == null) return null;
+    final axis = last - first;
+    final axisLength = axis.distance;
+    if (axisLength == 0) return null;
+    final firstLength = (joint - first).distance;
+    final lastLength = (last - joint).distance;
+    final along =
+        ((firstLength * firstLength -
+                    lastLength * lastLength +
+                    axisLength * axisLength) /
+                (2 * axisLength))
+            .clamp(0.0, axisLength)
+            .toDouble();
+    final target = first + axis / axisLength * along;
+    final delta = target - joint;
+    if (delta.distance < axisLength * 0.015) return null;
+    return JointCorrection(
+      joint: jointType,
+      delta: delta,
+      proximity: (1 - delta.distance / axisLength).clamp(0.0, 1.0),
+    );
+  }
+
+  static JointCorrection? _bendJointCorrection(
+    Offset shoulder,
+    Offset elbow,
+    Offset wrist,
+    PoseLandmarkType elbowType,
+  ) {
+    final armAxis = wrist - shoulder;
+    final length = armAxis.distance;
+    if (length == 0) return null;
+    final perpendicular = Offset(-armAxis.dy / length, armAxis.dx / length);
+    final midpoint = shoulder + armAxis / 2;
+    final side =
+        ((elbow - midpoint).dx * perpendicular.dx +
+                (elbow - midpoint).dy * perpendicular.dy) <
+            0
+        ? -1.0
+        : 1.0;
+    final target = midpoint + perpendicular * (length * 0.29 * side);
+    final delta = target - elbow;
+    if (delta.distance < length * 0.015) return null;
+    return JointCorrection(
+      joint: elbowType,
+      delta: delta,
+      proximity: (1 - delta.distance / (length * 0.6)).clamp(0.0, 1.0),
     );
   }
 

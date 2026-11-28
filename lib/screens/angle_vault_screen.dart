@@ -297,6 +297,15 @@ class _AngleCard extends StatelessWidget {
                   _formatDate(angle.createdAt),
                   style: const TextStyle(color: Colors.white60, fontSize: 12),
                 ),
+                if (angle.targetTiltDegrees != null) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    'Góc nghiêng mục tiêu: '
+                    '${angle.targetTiltDegrees! > 0 ? '+' : ''}'
+                    '${angle.targetTiltDegrees!.toStringAsFixed(1)}°',
+                    style: const TextStyle(color: Colors.white60, fontSize: 12),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Row(
                   children: [

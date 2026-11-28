@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../data/sample_poses.dart';
@@ -18,11 +19,13 @@ import '../widgets/smart_grid.dart';
 import '../widgets/smart_grid_painter.dart';
 import '../models/pose_item.dart';
 import '../services/camera_service.dart';
+import '../services/backlight_warning_service.dart';
 import '../services/grid_composition_service.dart';
 import '../services/pose_detection_service.dart';
 import '../services/pose_matching_service.dart';
 import '../services/sensor_service.dart';
 import '../services/storage_service.dart';
+import 'settings_screen.dart';
 
 class CameraScreen extends StatefulWidget {
   const CameraScreen({super.key});
@@ -79,6 +82,8 @@ class _CameraScreenState extends State<CameraScreen> {
   bool _isExposureControlVisible = false;
   bool _isFocusIndicatorVisible = false;
   Timer? _focusIndicatorTimer;
+  Timer? _poseSuccessTimer;
+  Timer? _backlightWarningTimer;
   double _pinchStartZoom = 1;
   bool _isCameraPinchZoomEnabled = false;
   bool _isZoomControlVisible = false;
@@ -91,14 +96,31 @@ class _CameraScreenState extends State<CameraScreen> {
   DetectedPoseFrame? _detectedPoseFrame;
   PoseMatchResult? _poseMatchResult;
   String? _gridCompositionAdvice;
+  PoseMatchDifficulty _poseDifficulty = PoseMatchDifficulty.medium;
+  LevelDisplayMode _levelDisplayMode = LevelDisplayMode.auto;
+  double? _targetTiltDegrees;
+  bool _showPoseMatchedToast = false;
+  bool _backlightWarningEnabled = false;
+  bool _backlightAnalysisFailed = false;
+  bool _backlightConditionActive = false;
+  BacklightSensitivity _backlightSensitivity = BacklightSensitivity.balanced;
+  BacklightWarningResult? _backlightWarning;
 
   bool get _hasActivePoseGuides =>
       _isPoseAssistEnabled || _isGridCompositionAssistEnabled;
+
+  bool get _shouldAnalyzeCameraFrames =>
+      _hasActivePoseGuides ||
+      (_backlightWarningEnabled &&
+          !_backlightAnalysisFailed &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android);
 
   @override
   void initState() {
     super.initState();
     _initCamera();
+    _loadCameraSettings();
     _sensorService.startListening(
       (roll, pitch) {
         _levelReading.value = (roll: roll, pitch: pitch);
@@ -116,11 +138,129 @@ class _CameraScreenState extends State<CameraScreen> {
     );
   }
 
+  Future<void> _loadCameraSettings() async {
+    try {
+      final difficultyName = StorageService.getSetting<String>(
+        'poseDifficulty',
+      );
+      final levelModeName = StorageService.getSetting<String>('levelMode');
+      final sensitivityName = StorageService.getSetting<String>(
+        'backlightSensitivity',
+      );
+      final difficulty = PoseMatchDifficulty.values.firstWhere(
+        (value) => value.name == difficultyName,
+        orElse: () => PoseMatchDifficulty.medium,
+      );
+      final levelMode = LevelDisplayMode.values.firstWhere(
+        (value) => value.name == levelModeName,
+        orElse: () => LevelDisplayMode.auto,
+      );
+      final sensitivity = BacklightSensitivity.values.firstWhere(
+        (value) => value.name == sensitivityName,
+        orElse: () => BacklightSensitivity.balanced,
+      );
+      final warningEnabled =
+          StorageService.getSetting<bool>('backlightWarningEnabled') ?? false;
+      if (!mounted) return;
+      setState(() {
+        _poseDifficulty = difficulty;
+        _levelDisplayMode = levelMode;
+        _backlightSensitivity = sensitivity;
+        _backlightWarningEnabled = warningEnabled;
+        _backlightAnalysisFailed = false;
+        _poseMatchStreak = 0;
+      });
+      await _syncCameraAnalysisStream();
+    } catch (error) {
+      if (!mounted) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không thể tải cài đặt camera: $error')),
+        );
+      });
+    }
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.of(
+      context,
+    ).push<void>(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+    if (!mounted) return;
+    await _loadCameraSettings();
+    await _syncCameraAnalysisStream();
+  }
+
+  Future<void> _syncCameraAnalysisStream() async {
+    final controller = _cameraService.controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    if (_shouldAnalyzeCameraFrames) {
+      try {
+        await _ensurePoseStream(controller);
+      } catch (error) {
+        if (!mounted) return;
+        setState(() => _backlightAnalysisFailed = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không thể bật phân tích camera: $error')),
+        );
+      }
+    } else {
+      await _stopImageStream(controller);
+    }
+  }
+
+  void _updateBacklightWarning(BacklightWarningResult? result) {
+    final shouldShow =
+        result != null &&
+        _backlightWarningEnabled &&
+        _exposureOffset.abs() < 0.05;
+    if (!shouldShow) {
+      _backlightConditionActive = false;
+      _backlightWarningTimer?.cancel();
+      if (_backlightWarning != null && mounted) {
+        setState(() => _backlightWarning = null);
+      }
+      return;
+    }
+    if (_backlightConditionActive) return;
+    _backlightConditionActive = true;
+    setState(() => _backlightWarning = result);
+    _backlightWarningTimer?.cancel();
+    _backlightWarningTimer = Timer(const Duration(milliseconds: 2800), () {
+      if (mounted) setState(() => _backlightWarning = null);
+    });
+  }
+
+  Future<void> _disableBacklightWarning() async {
+    _backlightWarningTimer?.cancel();
+    setState(() {
+      _backlightWarningEnabled = false;
+      _backlightWarning = null;
+      _backlightConditionActive = false;
+    });
+    Object? saveError;
+    try {
+      await StorageService.setSetting('backlightWarningEnabled', false);
+    } catch (error) {
+      saveError = error;
+    }
+    await _syncCameraAnalysisStream();
+    if (saveError != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Không thể tắt cảnh báo ngược sáng: $saveError'),
+        ),
+      );
+    }
+  }
+
   @override
   void dispose() {
     _zoomDebounce?.cancel();
     _exposureDebounce?.cancel();
     _focusIndicatorTimer?.cancel();
+    _poseSuccessTimer?.cancel();
+    _backlightWarningTimer?.cancel();
     unawaited(_releaseCameraResources());
     _sensorService.stopListening();
     _levelReading.dispose();
@@ -171,6 +311,7 @@ class _CameraScreenState extends State<CameraScreen> {
         _appliedExposureOffset = _exposureOffset;
         _exposureError = exposureError;
       });
+      await _syncCameraAnalysisStream();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -428,6 +569,7 @@ class _CameraScreenState extends State<CameraScreen> {
       _ghostTransform.value = const GhostTransform();
       _ghostRevision++;
       _poseMatchStreak = 0;
+      _targetTiltDegrees = pose.recommendedTiltDegrees;
       _detectedPoseFrame = null;
       _poseMatchResult =
           pose.style == PoseStyle.standing || pose.style == PoseStyle.handOnHip
@@ -469,6 +611,8 @@ class _CameraScreenState extends State<CameraScreen> {
       _gridType = gridType;
       _ghostRevision++;
       _poseMatchStreak = 0;
+      _targetTiltDegrees =
+          angle.targetTiltDegrees ?? pose?.recommendedTiltDegrees;
       _detectedPoseFrame = null;
       _poseMatchResult = pose == null
           ? null
@@ -490,6 +634,7 @@ class _CameraScreenState extends State<CameraScreen> {
       gridOpacity: _gridOpacity,
       ghostOpacity: _ghostOpacity,
       ghostTransform: _ghostTransform.value,
+      targetTiltDegrees: _targetTiltDegrees ?? _levelReading.value?.roll ?? 0,
     );
   }
 
@@ -560,7 +705,7 @@ class _CameraScreenState extends State<CameraScreen> {
     String? galleryWarning;
     Object? captureError;
     try {
-      if (_hasActivePoseGuides) await _pausePoseStreamForCapture();
+      if (_shouldAnalyzeCameraFrames) await _pausePoseStreamForCapture();
       if (!mounted) return;
       await WidgetsBinding.instance.endOfFrame;
       final temporaryPath = await _cameraService.capturePicture();
@@ -681,8 +826,11 @@ class _CameraScreenState extends State<CameraScreen> {
       await _ensurePoseStream(controller);
     } catch (error) {
       if (!mounted) return;
-      setState(() => _isPoseAssistEnabled = false);
-      if (!_isGridCompositionAssistEnabled) {
+      setState(() {
+        _isPoseAssistEnabled = false;
+        _backlightAnalysisFailed = _backlightWarningEnabled;
+      });
+      if (!_shouldAnalyzeCameraFrames) {
         await _stopImageStream(controller);
       }
       messenger.showSnackBar(
@@ -697,8 +845,9 @@ class _CameraScreenState extends State<CameraScreen> {
       setState(() {
         _isGridCompositionAssistEnabled = false;
         _gridCompositionAdvice = null;
+        _backlightAnalysisFailed = _backlightWarningEnabled;
       });
-      if (controller != null && !_isPoseAssistEnabled) {
+      if (controller != null && !_shouldAnalyzeCameraFrames) {
         await _stopImageStream(controller);
       }
       return;
@@ -742,7 +891,7 @@ class _CameraScreenState extends State<CameraScreen> {
         _isGridCompositionAssistEnabled = false;
         _gridCompositionAdvice = null;
       });
-      if (!_isPoseAssistEnabled) {
+      if (!_shouldAnalyzeCameraFrames) {
         await _stopImageStream(controller);
       }
       messenger.showSnackBar(
@@ -768,7 +917,7 @@ class _CameraScreenState extends State<CameraScreen> {
     } finally {
       if (identical(_poseStreamStart, start)) _poseStreamStart = null;
     }
-    if (!_hasActivePoseGuides) await _stopImageStream(controller);
+    if (!_shouldAnalyzeCameraFrames) await _stopImageStream(controller);
   }
 
   Future<void> _toggleGridVisibility() async {
@@ -780,7 +929,7 @@ class _CameraScreenState extends State<CameraScreen> {
         _gridCompositionAdvice = null;
       }
     });
-    if (hidingGrid && !_isPoseAssistEnabled) {
+    if (hidingGrid && !_shouldAnalyzeCameraFrames) {
       _lastPoseFrameStartedAt = null;
       final controller = _cameraService.controller;
       if (controller != null) await _stopImageStream(controller);
@@ -886,7 +1035,10 @@ class _CameraScreenState extends State<CameraScreen> {
         .clamp(_minExposureOffset, _maxExposureOffset)
         .toDouble();
     _exposureRequestId++;
-    setState(() => _exposureOffset = boundedValue);
+    setState(() {
+      _exposureOffset = boundedValue;
+      if (boundedValue.abs() >= 0.05) _backlightWarning = null;
+    });
     _exposureDebounce?.cancel();
     final requestId = _exposureRequestId;
     _exposureDebounce = Timer(
@@ -1141,7 +1293,7 @@ class _CameraScreenState extends State<CameraScreen> {
         }
       });
     }
-    if (controller != null && !_isGridCompositionAssistEnabled) {
+    if (controller != null && !_shouldAnalyzeCameraFrames) {
       await _stopImageStream(controller);
     }
   }
@@ -1159,7 +1311,9 @@ class _CameraScreenState extends State<CameraScreen> {
         _gridCompositionAdvice = null;
       });
     }
-    if (controller != null) await _stopImageStream(controller);
+    if (controller != null && !_shouldAnalyzeCameraFrames) {
+      await _stopImageStream(controller);
+    }
   }
 
   Future<void> _pausePoseStreamForCapture() async {
@@ -1176,7 +1330,7 @@ class _CameraScreenState extends State<CameraScreen> {
   }
 
   Future<void> _resumePoseStreamAfterCapture() async {
-    if (!mounted || !_hasActivePoseGuides) return;
+    if (!mounted || !_shouldAnalyzeCameraFrames) return;
     final controller = _cameraService.controller;
     if (controller == null || !controller.value.isInitialized) {
       setState(() {
@@ -1227,7 +1381,8 @@ class _CameraScreenState extends State<CameraScreen> {
     CameraController controller,
   ) async {
     final targetPose = _selectedCatalogPose ?? _selectedUploadedPose;
-    if (!_hasActivePoseGuides || (_isPoseAssistEnabled && targetPose == null)) {
+    if (!_shouldAnalyzeCameraFrames ||
+        (_isPoseAssistEnabled && targetPose == null)) {
       return;
     }
     final now = DateTime.now();
@@ -1244,31 +1399,52 @@ class _CameraScreenState extends State<CameraScreen> {
         controller.description,
         controller.value.deviceOrientation,
       );
-      if (!mounted || _isCapturing || !_hasActivePoseGuides || frame == null) {
+      if (!mounted ||
+          _isCapturing ||
+          !_shouldAnalyzeCameraFrames ||
+          frame == null) {
         return;
       }
       final currentTargetPose = _selectedCatalogPose ?? _selectedUploadedPose;
       if (_isPoseAssistEnabled && currentTargetPose == null) return;
       final result = _isPoseAssistEnabled
-          ? PoseMatchingService.evaluate(frame.pose, currentTargetPose!)
+          ? PoseMatchingService.evaluate(
+              frame.pose,
+              currentTargetPose!,
+              matchThreshold: _poseDifficulty.threshold,
+            )
           : null;
       final compositionAdvice = _isGridCompositionAssistEnabled
           ? GridCompositionService.evaluate(frame, _gridType)
           : null;
+      final backlightWarning = _backlightWarningEnabled
+          ? BacklightWarningService.evaluate(
+              image,
+              frame.pose,
+              sensitivity: _backlightSensitivity,
+            )
+          : null;
+      _updateBacklightWarning(backlightWarning);
+      final wasMatched = _poseMatchStreak >= 3;
+      final nextPoseMatchStreak = result?.isMatched == true
+          ? (_poseMatchStreak + 1).clamp(0, 3).toInt()
+          : 0;
       setState(() {
         _detectedPoseFrame = frame;
         _poseMatchResult = result;
-        _poseMatchStreak = result?.isMatched == true
-            ? (_poseMatchStreak + 1).clamp(0, 3).toInt()
-            : 0;
+        _poseMatchStreak = nextPoseMatchStreak;
         _gridCompositionAdvice = compositionAdvice;
       });
+      if (!wasMatched && nextPoseMatchStreak >= 3) {
+        _showPoseMatchCelebration();
+      }
     } catch (error) {
-      if (!mounted || !_hasActivePoseGuides) return;
+      if (!mounted || !_shouldAnalyzeCameraFrames) return;
       final messenger = ScaffoldMessenger.of(context);
       setState(() {
         _isPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
+        _backlightAnalysisFailed = true;
         _lastPoseFrameStartedAt = null;
         _poseMatchStreak = 0;
         _detectedPoseFrame = null;
@@ -1283,6 +1459,15 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
+  void _showPoseMatchCelebration() {
+    _poseSuccessTimer?.cancel();
+    unawaited(HapticFeedback.lightImpact());
+    setState(() => _showPoseMatchedToast = true);
+    _poseSuccessTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _showPoseMatchedToast = false);
+    });
+  }
+
   Widget _buildPoseAssistStatus() {
     final isMatched = _poseMatchStreak >= 3;
     final color = isMatched ? Colors.greenAccent : Colors.yellowAccent;
@@ -1293,6 +1478,7 @@ class _CameraScreenState extends State<CameraScreen> {
             ? 'Đang tìm người trong khung hình...'
             : 'Đang phân tích tư thế...');
 
+    final corrections = result?.corrections ?? const <JointCorrection>[];
     return Container(
       key: const ValueKey('poseAssistStatus'),
       margin: const EdgeInsets.symmetric(horizontal: 24),
@@ -1315,7 +1501,11 @@ class _CameraScreenState extends State<CameraScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  isMatched ? 'ĐÃ KHỚP' : 'ĐANG CĂN DÁNG',
+                  _showPoseMatchedToast
+                      ? 'KHỚP TỐT · SẴN SÀNG CHỤP'
+                      : isMatched
+                      ? 'ĐÃ KHỚP · SẴN SÀNG CHỤP'
+                      : 'ĐANG CĂN DÁNG',
                   style: TextStyle(
                     color: color,
                     fontWeight: FontWeight.bold,
@@ -1327,6 +1517,29 @@ class _CameraScreenState extends State<CameraScreen> {
                   message,
                   style: const TextStyle(color: Colors.white, fontSize: 13),
                 ),
+                if (result != null && result.isSupported) ...[
+                  const SizedBox(height: 7),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: result.score / 100,
+                      minHeight: 5,
+                      backgroundColor: Colors.white24,
+                      valueColor: AlwaysStoppedAnimation(color),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  for (final correction in corrections.take(2))
+                    Text(
+                      '${correction.label}: làm theo mũi tên',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                ],
               ],
             ),
           ),
@@ -1335,13 +1548,104 @@ class _CameraScreenState extends State<CameraScreen> {
             Tooltip(
               message: 'Điểm so khớp hình học ước tính, không phải xác suất.',
               child: Text(
-                '${result.score}%',
+                '${result.score}/100',
                 style: TextStyle(color: color, fontWeight: FontWeight.bold),
               ),
             ),
           ],
         ],
       ),
+    );
+  }
+
+  Widget _buildLevelIndicator() =>
+      ValueListenableBuilder<({double roll, double pitch})?>(
+        valueListenable: _levelReading,
+        builder: (context, reading, child) => LevelIndicatorWidget(
+          roll: reading?.roll ?? 0,
+          pitch: reading?.pitch ?? 0,
+          targetRoll: _targetTiltDegrees,
+          isAvailable: reading != null && _sensorError == null,
+          errorMessage: _sensorError ?? 'Đang đọc cảm biến',
+          mode: _levelDisplayMode,
+          onModeChanged: (mode) {
+            setState(() => _levelDisplayMode = mode);
+            final messenger = ScaffoldMessenger.of(context);
+            StorageService.setSetting('levelMode', mode.name).catchError((
+              Object error,
+            ) {
+              if (mounted) {
+                messenger.showSnackBar(
+                  SnackBar(content: Text('Không thể lưu chế độ thước: $error')),
+                );
+              }
+            });
+          },
+          onTargetRollChanged: (value) =>
+              setState(() => _targetTiltDegrees = value),
+        ),
+      );
+
+  Widget _buildBacklightWarning() {
+    final warning = _backlightWarning;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      child: warning == null
+          ? const SizedBox.shrink(key: ValueKey('backlight-warning-hidden'))
+          : Container(
+              key: const ValueKey('backlight-warning-visible'),
+              margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.black87,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: Colors.orangeAccent),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.wb_sunny_outlined,
+                    color: Colors.orangeAccent,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'Ngược sáng · nền sáng hơn ${warning.difference}',
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Tăng EV',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _maxExposureOffset > _exposureOffset + 0.05
+                        ? () => _scheduleExposureOffset(
+                            (_exposureOffset + 1)
+                                .clamp(_minExposureOffset, _maxExposureOffset)
+                                .toDouble(),
+                          )
+                        : null,
+                    icon: const Icon(
+                      Icons.exposure_plus_1,
+                      color: Colors.yellowAccent,
+                      size: 18,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Tắt cảnh báo ngược sáng',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _disableBacklightWarning,
+                    icon: const Icon(
+                      Icons.close,
+                      color: Colors.white70,
+                      size: 18,
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 
@@ -1449,6 +1753,9 @@ class _CameraScreenState extends State<CameraScreen> {
                               rotation: _detectedPoseFrame!.rotation,
                               lensDirection: _detectedPoseFrame!.lensDirection,
                               isMatched: _poseMatchStreak >= 3,
+                              corrections:
+                                  _poseMatchResult?.corrections ??
+                                  const <JointCorrection>[],
                             ),
                           ),
                         if (_focusPoint != null &&
@@ -1613,6 +1920,14 @@ class _CameraScreenState extends State<CameraScreen> {
                                       color: Colors.yellowAccent,
                                     ),
                                   ),
+                                  IconButton(
+                                    tooltip: 'Cài đặt',
+                                    onPressed: _openSettings,
+                                    icon: const Icon(
+                                      Icons.settings_outlined,
+                                      color: Colors.white,
+                                    ),
+                                  ),
                                 ],
                               ),
                               if (_selectedPosePath != null ||
@@ -1721,22 +2036,6 @@ class _CameraScreenState extends State<CameraScreen> {
                                     ],
                                   ),
                                 ),
-                              const SizedBox(height: 8),
-                              ValueListenableBuilder<
-                                ({double roll, double pitch})?
-                              >(
-                                valueListenable: _levelReading,
-                                builder: (context, reading, child) =>
-                                    LevelIndicatorWidget(
-                                      roll: reading?.roll ?? 0,
-                                      pitch: reading?.pitch ?? 0,
-                                      isAvailable:
-                                          reading != null &&
-                                          _sensorError == null,
-                                      errorMessage:
-                                          _sensorError ?? 'Đang đọc cảm biến',
-                                    ),
-                              ),
                             ],
                           ),
                         ),
@@ -1745,6 +2044,8 @@ class _CameraScreenState extends State<CameraScreen> {
 
                   if (!_isCapturing && _isPoseAssistEnabled)
                     _buildPoseAssistStatus(),
+
+                  if (!_isCapturing) _buildBacklightWarning(),
 
                   if (!_isCapturing && !_areCameraSlidersSuspended)
                     _buildZoomControl(),
@@ -1815,6 +2116,13 @@ class _CameraScreenState extends State<CameraScreen> {
               ),
             ),
           ),
+          if (!_isCapturing)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 112,
+              child: Center(child: _buildLevelIndicator()),
+            ),
         ],
       ),
     );

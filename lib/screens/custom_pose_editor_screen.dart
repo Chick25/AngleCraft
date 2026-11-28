@@ -92,6 +92,7 @@ class _CustomPoseEditorScreenState extends State<CustomPoseEditorScreen> {
   late Map<String, Offset> _landmarks = Map.of(_suggestions[_selectedScene]!);
   String? _activeJoint;
   bool _isSaving = false;
+  double? _recommendedTiltDegrees;
 
   @override
   void dispose() {
@@ -173,6 +174,7 @@ class _CustomPoseEditorScreenState extends State<CustomPoseEditorScreen> {
       style: PoseStyle.standing,
       customLandmarks: Map.of(_landmarks),
       landmarksAreViewerRelative: true,
+      recommendedTiltDegrees: _recommendedTiltDegrees,
     );
 
     setState(() => _isSaving = true);
@@ -226,6 +228,48 @@ class _CustomPoseEditorScreenState extends State<CustomPoseEditorScreen> {
               _sceneHints[_selectedScene]!,
               style: const TextStyle(color: Colors.yellowAccent),
             ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Dùng góc máy nghiêng đề xuất',
+                style: TextStyle(color: Colors.white),
+              ),
+              subtitle: const Text(
+                'Khi chọn dáng này, thước cân bằng sẽ căn theo góc đã lưu.',
+                style: TextStyle(color: Colors.white60),
+              ),
+              value: _recommendedTiltDegrees != null,
+              onChanged: (enabled) => setState(
+                () => _recommendedTiltDegrees = enabled
+                    ? (_recommendedTiltDegrees ?? 8)
+                    : null,
+              ),
+            ),
+            if (_recommendedTiltDegrees != null)
+              Row(
+                children: [
+                  const Icon(
+                    Icons.rotate_90_degrees_ccw,
+                    color: Colors.white70,
+                  ),
+                  Expanded(
+                    child: Slider(
+                      min: -30,
+                      max: 30,
+                      divisions: 60,
+                      value: _recommendedTiltDegrees!,
+                      label: '${_recommendedTiltDegrees!.toStringAsFixed(0)}°',
+                      activeColor: Colors.yellowAccent,
+                      onChanged: (value) =>
+                          setState(() => _recommendedTiltDegrees = value),
+                    ),
+                  ),
+                  Text(
+                    '${_recommendedTiltDegrees!.toStringAsFixed(0)}°',
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                ],
+              ),
             const SizedBox(height: 12),
             Center(
               child: AspectRatio(

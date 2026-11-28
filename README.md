@@ -29,6 +29,13 @@ alignment. Pose detection identifies body landmarks and cannot tell whether a
 person is physically present or displayed on another screen. Other built-in
 catalog styles are currently manual guides only.
 
+When AI Pose Assist is active, correction arrows show the direction and
+relative amount to adjust detected joints; the two highest-priority corrections
+are listed beside a 0–100 match score. Choose Easy (75), Medium (85), or Hard
+(92) in Settings. After three matching frames, the skeleton turns green, a
+brief success cue and haptic feedback are shown, and the camera is ready to
+capture. The custom-pose editor can optionally save a recommended camera tilt.
+
 Camera frames and reference photos are processed locally with Google ML Kit.
 The Android camera stream uses NV21, the format required by the ML Kit plugin.
 Pose guidance is optional and processes at most 10 camera frames per second;
@@ -38,11 +45,26 @@ sensor and UI work while keeping the guide responsive.
 This feature is currently Android-only; the existing camera and manual overlay
 continue to work on other platforms.
 
+The level guide can be tapped to expand or collapse and long-pressed to choose
+compact, automatic, expanded, or hidden display modes. It compares against
+level (0°) by default; lock the current roll or load a saved angle to guide an
+intentional tilt. Saved Angle Vault entries retain the camera roll as a target.
+
+## Backlight Warning
+
+The optional Backlight Warning can be enabled in Settings on Android. It uses
+on-device pose landmarks and camera luminance to compare the subject area with
+the frame edges; it does not save or upload analysis frames. Choose a
+sensitivity level. A brief, non-blocking chip offers a one-tap EV increase and
+can disable only this warning. The warning is off by default and requires
+camera-frame analysis. HDR switching is not offered because the current camera
+API integration does not expose a portable HDR control.
+
 ## Angle Vault
 
 After taking a photo, choose **LƯU GÓC** in the confirmation message to save
 the captured reference image and the current grid, overlay, opacity, and
-overlay-position settings to the on-device Angle Vault. Saved entries are
+overlay-position settings, plus camera roll, to the on-device Angle Vault. Saved entries are
 available offline; open the bookmark icon on the camera to preview them, mark
 favorites, delete entries, or load a saved configuration back into the camera.
 Images are copied to the app's documents directory and settings are stored in
