@@ -53,12 +53,14 @@ intentional tilt. Saved Angle Vault entries retain the camera roll as a target.
 ## Backlight Warning
 
 The optional Backlight Warning can be enabled in Settings on Android. It uses
-on-device pose landmarks and camera luminance to compare the subject area with
-the frame edges; it does not save or upload analysis frames. Choose a
-sensitivity level. A brief, non-blocking chip offers a one-tap EV increase and
-can disable only this warning. The warning is off by default and requires
-camera-frame analysis. HDR switching is not offered because the current camera
-API integration does not expose a portable HDR control.
+on-device pose landmarks when available, or a center-frame fallback, and camera
+luminance to compare the subject area with the frame edges; it does not save or
+upload analysis frames. Choose a sensitivity level. The camera toolbar shows
+whether brightness monitoring is active. A brief, non-blocking chip offers a
+one-tap EV increase and can disable only this warning. The warning is off by
+default and requires camera-frame analysis. HDR switching is not offered
+because the current camera API integration does not expose a portable HDR
+control.
 
 ## Angle Vault
 

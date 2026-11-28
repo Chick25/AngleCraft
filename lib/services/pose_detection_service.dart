@@ -89,7 +89,7 @@ class PoseDetectionService {
       );
     }
 
-    final rotation = _rotationForCamera(camera, deviceOrientation);
+    final rotation = rotationForCamera(camera, deviceOrientation);
     final plane = image.planes.first;
     final inputImage = InputImage.fromBytes(
       bytes: plane.bytes,
@@ -115,7 +115,7 @@ class PoseDetectionService {
     options: PoseDetectorOptions(model: PoseDetectionModel.base, mode: mode),
   );
 
-  InputImageRotation _rotationForCamera(
+  static InputImageRotation rotationForCamera(
     CameraDescription camera,
     DeviceOrientation deviceOrientation,
   ) {

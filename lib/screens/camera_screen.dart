@@ -101,8 +101,7 @@ class _CameraScreenState extends State<CameraScreen> {
   double? _targetTiltDegrees;
   bool _showPoseMatchedToast = false;
   bool _backlightWarningEnabled = false;
-  bool _backlightAnalysisFailed = false;
-  bool _backlightConditionActive = false;
+  DateTime? _backlightLastShownAt;
   BacklightSensitivity _backlightSensitivity = BacklightSensitivity.balanced;
   BacklightWarningResult? _backlightWarning;
 
@@ -112,7 +111,6 @@ class _CameraScreenState extends State<CameraScreen> {
   bool get _shouldAnalyzeCameraFrames =>
       _hasActivePoseGuides ||
       (_backlightWarningEnabled &&
-          !_backlightAnalysisFailed &&
           !kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android);
 
@@ -167,7 +165,6 @@ class _CameraScreenState extends State<CameraScreen> {
         _levelDisplayMode = levelMode;
         _backlightSensitivity = sensitivity;
         _backlightWarningEnabled = warningEnabled;
-        _backlightAnalysisFailed = false;
         _poseMatchStreak = 0;
       });
       await _syncCameraAnalysisStream();
@@ -199,7 +196,6 @@ class _CameraScreenState extends State<CameraScreen> {
         await _ensurePoseStream(controller);
       } catch (error) {
         if (!mounted) return;
-        setState(() => _backlightAnalysisFailed = true);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Không thể bật phân tích camera: $error')),
         );
@@ -215,15 +211,20 @@ class _CameraScreenState extends State<CameraScreen> {
         _backlightWarningEnabled &&
         _exposureOffset.abs() < 0.05;
     if (!shouldShow) {
-      _backlightConditionActive = false;
+      _backlightLastShownAt = null;
       _backlightWarningTimer?.cancel();
       if (_backlightWarning != null && mounted) {
         setState(() => _backlightWarning = null);
       }
       return;
     }
-    if (_backlightConditionActive) return;
-    _backlightConditionActive = true;
+    final now = DateTime.now();
+    final lastShownAt = _backlightLastShownAt;
+    if (lastShownAt != null &&
+        now.difference(lastShownAt) < const Duration(seconds: 5)) {
+      return;
+    }
+    _backlightLastShownAt = now;
     setState(() => _backlightWarning = result);
     _backlightWarningTimer?.cancel();
     _backlightWarningTimer = Timer(const Duration(milliseconds: 2800), () {
@@ -236,7 +237,7 @@ class _CameraScreenState extends State<CameraScreen> {
     setState(() {
       _backlightWarningEnabled = false;
       _backlightWarning = null;
-      _backlightConditionActive = false;
+      _backlightLastShownAt = null;
     });
     Object? saveError;
     try {
@@ -828,7 +829,6 @@ class _CameraScreenState extends State<CameraScreen> {
       if (!mounted) return;
       setState(() {
         _isPoseAssistEnabled = false;
-        _backlightAnalysisFailed = _backlightWarningEnabled;
       });
       if (!_shouldAnalyzeCameraFrames) {
         await _stopImageStream(controller);
@@ -845,7 +845,6 @@ class _CameraScreenState extends State<CameraScreen> {
       setState(() {
         _isGridCompositionAssistEnabled = false;
         _gridCompositionAdvice = null;
-        _backlightAnalysisFailed = _backlightWarningEnabled;
       });
       if (controller != null && !_shouldAnalyzeCameraFrames) {
         await _stopImageStream(controller);
@@ -1381,8 +1380,7 @@ class _CameraScreenState extends State<CameraScreen> {
     CameraController controller,
   ) async {
     final targetPose = _selectedCatalogPose ?? _selectedUploadedPose;
-    if (!_shouldAnalyzeCameraFrames ||
-        (_isPoseAssistEnabled && targetPose == null)) {
+    if (!_shouldAnalyzeCameraFrames) {
       return;
     }
     final now = DateTime.now();
@@ -1392,6 +1390,28 @@ class _CameraScreenState extends State<CameraScreen> {
       return;
     }
     _lastPoseFrameStartedAt = now;
+
+    if (_backlightWarningEnabled) {
+      final backlightRotation = PoseDetectionService.rotationForCamera(
+        controller.description,
+        controller.value.deviceOrientation,
+      );
+      final backlightWarning = BacklightWarningService.evaluate(
+        image,
+        null,
+        sensitivity: _backlightSensitivity,
+        rotation: backlightRotation,
+      );
+      _updateBacklightWarning(backlightWarning);
+    }
+
+    if (!_isPoseAssistEnabled && !_isGridCompositionAssistEnabled) {
+      return;
+    }
+
+    if (_isPoseAssistEnabled && targetPose == null) {
+      return;
+    }
 
     try {
       final frame = await _poseDetectionService.processImage(
@@ -1417,14 +1437,6 @@ class _CameraScreenState extends State<CameraScreen> {
       final compositionAdvice = _isGridCompositionAssistEnabled
           ? GridCompositionService.evaluate(frame, _gridType)
           : null;
-      final backlightWarning = _backlightWarningEnabled
-          ? BacklightWarningService.evaluate(
-              image,
-              frame.pose,
-              sensitivity: _backlightSensitivity,
-            )
-          : null;
-      _updateBacklightWarning(backlightWarning);
       final wasMatched = _poseMatchStreak >= 3;
       final nextPoseMatchStreak = result?.isMatched == true
           ? (_poseMatchStreak + 1).clamp(0, 3).toInt()
@@ -1444,14 +1456,15 @@ class _CameraScreenState extends State<CameraScreen> {
       setState(() {
         _isPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
-        _backlightAnalysisFailed = true;
         _lastPoseFrameStartedAt = null;
         _poseMatchStreak = 0;
         _detectedPoseFrame = null;
         _poseMatchResult = null;
         _gridCompositionAdvice = null;
       });
-      await _stopImageStream(controller);
+      if (!_shouldAnalyzeCameraFrames) {
+        await _stopImageStream(controller);
+      }
       if (!mounted) return;
       messenger.showSnackBar(
         SnackBar(content: Text('Lỗi phân tích chủ thể: $error')),
@@ -1628,7 +1641,7 @@ class _CameraScreenState extends State<CameraScreen> {
                           )
                         : null,
                     icon: const Icon(
-                      Icons.exposure_plus_1,
+                      Icons.add_circle_outline,
                       color: Colors.yellowAccent,
                       size: 18,
                     ),
@@ -1892,6 +1905,46 @@ class _CameraScreenState extends State<CameraScreen> {
                               Row(
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 children: [
+                                  if (_backlightWarningEnabled)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 4),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 6,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black54,
+                                          borderRadius: BorderRadius.circular(
+                                            16,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(
+                                              Icons.wb_sunny_outlined,
+                                              color: Colors.greenAccent,
+                                              size: 15,
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              _cameraService
+                                                          .controller
+                                                          ?.value
+                                                          .isStreamingImages ==
+                                                      true
+                                                  ? 'Đang theo dõi sáng'
+                                                  : 'Đang bật cảnh báo',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 10,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
                                   IconButton(
                                     tooltip: _isGridCompositionAssistEnabled
                                         ? 'Tắt gợi ý căn lưới bằng AI'
