@@ -50,7 +50,7 @@ compact, automatic, expanded, or hidden display modes. It compares against
 level (0°) by default; lock the current roll or load a saved angle to guide an
 intentional tilt. Saved Angle Vault entries retain the camera roll as a target.
 
-## Gợi ý chụp ngẫu hứng
+## Capture the moment
 
 On Android, tap the person-search icon to enable spontaneous pose guidance
 without choosing a built-in pose, uploaded reference, or custom pose. The
