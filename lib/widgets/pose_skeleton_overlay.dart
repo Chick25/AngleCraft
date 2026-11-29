@@ -14,6 +14,7 @@ class PoseSkeletonOverlay extends StatelessWidget {
   final CameraLensDirection lensDirection;
   final bool isMatched;
   final List<JointCorrection> corrections;
+  final bool showSkeleton;
 
   const PoseSkeletonOverlay({
     super.key,
@@ -23,6 +24,7 @@ class PoseSkeletonOverlay extends StatelessWidget {
     required this.lensDirection,
     required this.isMatched,
     this.corrections = const [],
+    this.showSkeleton = true,
   });
 
   @override
@@ -34,6 +36,7 @@ class PoseSkeletonOverlay extends StatelessWidget {
       lensDirection: lensDirection,
       isMatched: isMatched,
       corrections: corrections,
+      showSkeleton: showSkeleton,
     ),
   );
 }
@@ -45,6 +48,7 @@ class _PoseSkeletonPainter extends CustomPainter {
   final CameraLensDirection lensDirection;
   final bool isMatched;
   final List<JointCorrection> corrections;
+  final bool showSkeleton;
 
   const _PoseSkeletonPainter({
     required this.pose,
@@ -53,6 +57,7 @@ class _PoseSkeletonPainter extends CustomPainter {
     required this.lensDirection,
     required this.isMatched,
     required this.corrections,
+    required this.showSkeleton,
   });
 
   static const _connections = <(PoseLandmarkType, PoseLandmarkType)>[
@@ -76,36 +81,38 @@ class _PoseSkeletonPainter extends CustomPainter {
       for (final correction in corrections) correction.joint: correction,
     };
 
-    for (final (firstType, secondType) in _connections) {
-      final first = pose.landmarks[firstType];
-      final second = pose.landmarks[secondType];
-      if (first == null ||
-          second == null ||
-          first.likelihood < 0.35 ||
-          second.likelihood < 0.35) {
-        continue;
+    if (showSkeleton) {
+      for (final (firstType, secondType) in _connections) {
+        final first = pose.landmarks[firstType];
+        final second = pose.landmarks[secondType];
+        if (first == null ||
+            second == null ||
+            first.likelihood < 0.35 ||
+            second.likelihood < 0.35) {
+          continue;
+        }
+        final firstPoint = _translate(Offset(first.x, first.y), size);
+        final secondPoint = _translate(Offset(second.x, second.y), size);
+        final color = _jointColor(firstType, correctionsByJoint);
+        canvas.drawLine(
+          firstPoint,
+          secondPoint,
+          Paint()
+            ..color = color
+            ..strokeWidth = size.shortestSide * 0.008
+            ..strokeCap = StrokeCap.round,
+        );
       }
-      final firstPoint = _translate(Offset(first.x, first.y), size);
-      final secondPoint = _translate(Offset(second.x, second.y), size);
-      final color = _jointColor(firstType, correctionsByJoint);
-      canvas.drawLine(
-        firstPoint,
-        secondPoint,
-        Paint()
-          ..color = color
-          ..strokeWidth = size.shortestSide * 0.008
-          ..strokeCap = StrokeCap.round,
-      );
-    }
 
-    for (final entry in pose.landmarks.entries) {
-      final landmark = entry.value;
-      if (landmark.likelihood < 0.35) continue;
-      canvas.drawCircle(
-        _translate(Offset(landmark.x, landmark.y), size),
-        size.shortestSide * 0.012,
-        Paint()..color = _jointColor(entry.key, correctionsByJoint),
-      );
+      for (final entry in pose.landmarks.entries) {
+        final landmark = entry.value;
+        if (landmark.likelihood < 0.35) continue;
+        canvas.drawCircle(
+          _translate(Offset(landmark.x, landmark.y), size),
+          size.shortestSide * 0.012,
+          Paint()..color = _jointColor(entry.key, correctionsByJoint),
+        );
+      }
     }
 
     for (final correction in corrections) {
@@ -194,5 +201,6 @@ class _PoseSkeletonPainter extends CustomPainter {
       oldDelegate.rotation != rotation ||
       oldDelegate.lensDirection != lensDirection ||
       oldDelegate.isMatched != isMatched ||
+      oldDelegate.showSkeleton != showSkeleton ||
       !listEquals(oldDelegate.corrections, corrections);
 }

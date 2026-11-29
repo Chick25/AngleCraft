@@ -50,6 +50,21 @@ compact, automatic, expanded, or hidden display modes. It compares against
 level (0°) by default; lock the current roll or load a saved angle to guide an
 intentional tilt. Saved Angle Vault entries retain the camera roll as a target.
 
+## Gợi ý chụp ngẫu hứng
+
+On Android, tap the person-search icon to enable spontaneous pose guidance
+without choosing a built-in pose, uploaded reference, or custom pose. The
+camera observes the visible person locally and gives one specific adjustment
+at a time, such as moving a hand toward the hip. A small arrow marks the joint
+and direction to move, while a compact on-screen hint keeps the preview clear.
+It does not match an exact target pose, calculate an appearance score, or imply
+that one pose is correct.
+
+This mode processes camera frames at 2 Hz only while enabled. It relies on the
+same on-device ML Kit stream and skips work while the detector is busy or a
+photo is being captured. Existing pose matching, grid guidance, backlight
+warning, and manual overlay behavior remain separate.
+
 ## Backlight Warning
 
 The optional Backlight Warning can be enabled in Settings on Android. It uses

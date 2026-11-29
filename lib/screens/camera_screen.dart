@@ -24,6 +24,7 @@ import '../services/grid_composition_service.dart';
 import '../services/pose_detection_service.dart';
 import '../services/pose_matching_service.dart';
 import '../services/sensor_service.dart';
+import '../services/spontaneous_pose_service.dart';
 import '../services/storage_service.dart';
 import 'settings_screen.dart';
 
@@ -36,6 +37,7 @@ class CameraScreen extends StatefulWidget {
 
 class _CameraScreenState extends State<CameraScreen> {
   static const _poseFrameInterval = Duration(milliseconds: 100);
+  static const _spontaneousPoseFrameInterval = Duration(milliseconds: 500);
 
   final CameraService _cameraService = CameraService();
   final PoseDetectionService _poseDetectionService = PoseDetectionService();
@@ -88,6 +90,7 @@ class _CameraScreenState extends State<CameraScreen> {
   bool _isCameraPinchZoomEnabled = false;
   bool _isZoomControlVisible = false;
   bool _isPoseAssistEnabled = false;
+  bool _isSpontaneousPoseAssistEnabled = false;
   bool _isGridCompositionAssistEnabled = false;
   bool _areCameraSlidersSuspended = false;
   Future<void>? _poseStreamStart;
@@ -95,6 +98,7 @@ class _CameraScreenState extends State<CameraScreen> {
   int _poseMatchStreak = 0;
   DetectedPoseFrame? _detectedPoseFrame;
   PoseMatchResult? _poseMatchResult;
+  SpontaneousPoseAdvice? _spontaneousPoseAdvice;
   String? _gridCompositionAdvice;
   PoseMatchDifficulty _poseDifficulty = PoseMatchDifficulty.medium;
   LevelDisplayMode _levelDisplayMode = LevelDisplayMode.auto;
@@ -106,7 +110,9 @@ class _CameraScreenState extends State<CameraScreen> {
   BacklightWarningResult? _backlightWarning;
 
   bool get _hasActivePoseGuides =>
-      _isPoseAssistEnabled || _isGridCompositionAssistEnabled;
+      _isPoseAssistEnabled ||
+      _isSpontaneousPoseAssistEnabled ||
+      _isGridCompositionAssistEnabled;
 
   bool get _shouldAnalyzeCameraFrames =>
       _hasActivePoseGuides ||
@@ -839,6 +845,67 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
+  Future<void> _toggleSpontaneousPoseAssist() async {
+    if (_isSpontaneousPoseAssistEnabled) {
+      final controller = _cameraService.controller;
+      setState(() {
+        _isSpontaneousPoseAssistEnabled = false;
+        _spontaneousPoseAdvice = null;
+        if (!_isPoseAssistEnabled && !_isGridCompositionAssistEnabled) {
+          _lastPoseFrameStartedAt = null;
+          _detectedPoseFrame = null;
+        }
+      });
+      if (controller != null && !_shouldAnalyzeCameraFrames) {
+        await _stopImageStream(controller);
+      }
+      return;
+    }
+
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Gợi ý chụp ngẫu hứng hiện chỉ hỗ trợ Android.'),
+        ),
+      );
+      return;
+    }
+
+    final controller = _cameraService.controller;
+    if (controller == null || !controller.value.isInitialized) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Camera chưa sẵn sàng.')));
+      return;
+    }
+
+    setState(() {
+      _isSpontaneousPoseAssistEnabled = true;
+      _lastPoseFrameStartedAt = null;
+      _detectedPoseFrame = null;
+      _spontaneousPoseAdvice = const SpontaneousPoseAdvice(
+        title: 'Đang tìm người',
+        detail: 'Hãy đưa người và hai vai vào khung rõ hơn.',
+      );
+    });
+    try {
+      await _ensurePoseStream(controller);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSpontaneousPoseAssistEnabled = false;
+        _spontaneousPoseAdvice = null;
+      });
+      if (!_shouldAnalyzeCameraFrames) {
+        await _stopImageStream(controller);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể bật gợi ý ngẫu hứng: $error')),
+      );
+    }
+  }
+
   Future<void> _toggleGridCompositionAssist() async {
     if (_isGridCompositionAssistEnabled) {
       final controller = _cameraService.controller;
@@ -1285,7 +1352,8 @@ class _CameraScreenState extends State<CameraScreen> {
         _isPoseAssistEnabled = false;
         _poseMatchStreak = 0;
         _poseMatchResult = null;
-        if (!_isGridCompositionAssistEnabled) {
+        if (!_isGridCompositionAssistEnabled &&
+            !_isSpontaneousPoseAssistEnabled) {
           _lastPoseFrameStartedAt = null;
           _detectedPoseFrame = null;
           _gridCompositionAdvice = null;
@@ -1302,11 +1370,13 @@ class _CameraScreenState extends State<CameraScreen> {
     if (mounted) {
       setState(() {
         _isPoseAssistEnabled = false;
+        _isSpontaneousPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
         _lastPoseFrameStartedAt = null;
         _poseMatchStreak = 0;
         _detectedPoseFrame = null;
         _poseMatchResult = null;
+        _spontaneousPoseAdvice = null;
         _gridCompositionAdvice = null;
       });
     }
@@ -1334,11 +1404,13 @@ class _CameraScreenState extends State<CameraScreen> {
     if (controller == null || !controller.value.isInitialized) {
       setState(() {
         _isPoseAssistEnabled = false;
+        _isSpontaneousPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
         _lastPoseFrameStartedAt = null;
         _poseMatchStreak = 0;
         _detectedPoseFrame = null;
         _poseMatchResult = null;
+        _spontaneousPoseAdvice = null;
         _gridCompositionAdvice = null;
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1354,11 +1426,13 @@ class _CameraScreenState extends State<CameraScreen> {
       if (!mounted) return;
       setState(() {
         _isPoseAssistEnabled = false;
+        _isSpontaneousPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
         _lastPoseFrameStartedAt = null;
         _poseMatchStreak = 0;
         _detectedPoseFrame = null;
         _poseMatchResult = null;
+        _spontaneousPoseAdvice = null;
         _gridCompositionAdvice = null;
       });
       await _stopImageStream(controller);
@@ -1385,8 +1459,14 @@ class _CameraScreenState extends State<CameraScreen> {
     }
     final now = DateTime.now();
     final lastFrameStartedAt = _lastPoseFrameStartedAt;
+    final frameInterval =
+        _isSpontaneousPoseAssistEnabled &&
+            !_isPoseAssistEnabled &&
+            !_isGridCompositionAssistEnabled
+        ? _spontaneousPoseFrameInterval
+        : _poseFrameInterval;
     if (lastFrameStartedAt != null &&
-        now.difference(lastFrameStartedAt) < _poseFrameInterval) {
+        now.difference(lastFrameStartedAt) < frameInterval) {
       return;
     }
     _lastPoseFrameStartedAt = now;
@@ -1405,7 +1485,9 @@ class _CameraScreenState extends State<CameraScreen> {
       _updateBacklightWarning(backlightWarning);
     }
 
-    if (!_isPoseAssistEnabled && !_isGridCompositionAssistEnabled) {
+    if (!_isPoseAssistEnabled &&
+        !_isSpontaneousPoseAssistEnabled &&
+        !_isGridCompositionAssistEnabled) {
       return;
     }
 
@@ -1437,6 +1519,9 @@ class _CameraScreenState extends State<CameraScreen> {
       final compositionAdvice = _isGridCompositionAssistEnabled
           ? GridCompositionService.evaluate(frame, _gridType)
           : null;
+      final spontaneousAdvice = _isSpontaneousPoseAssistEnabled
+          ? SpontaneousPoseService.evaluate(frame.pose)
+          : null;
       final wasMatched = _poseMatchStreak >= 3;
       final nextPoseMatchStreak = result?.isMatched == true
           ? (_poseMatchStreak + 1).clamp(0, 3).toInt()
@@ -1446,6 +1531,7 @@ class _CameraScreenState extends State<CameraScreen> {
         _poseMatchResult = result;
         _poseMatchStreak = nextPoseMatchStreak;
         _gridCompositionAdvice = compositionAdvice;
+        _spontaneousPoseAdvice = spontaneousAdvice;
       });
       if (!wasMatched && nextPoseMatchStreak >= 3) {
         _showPoseMatchCelebration();
@@ -1455,11 +1541,13 @@ class _CameraScreenState extends State<CameraScreen> {
       final messenger = ScaffoldMessenger.of(context);
       setState(() {
         _isPoseAssistEnabled = false;
+        _isSpontaneousPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
         _lastPoseFrameStartedAt = null;
         _poseMatchStreak = 0;
         _detectedPoseFrame = null;
         _poseMatchResult = null;
+        _spontaneousPoseAdvice = null;
         _gridCompositionAdvice = null;
       });
       if (!_shouldAnalyzeCameraFrames) {
@@ -1479,6 +1567,69 @@ class _CameraScreenState extends State<CameraScreen> {
     _poseSuccessTimer = Timer(const Duration(milliseconds: 1400), () {
       if (mounted) setState(() => _showPoseMatchedToast = false);
     });
+  }
+
+  Widget _buildSpontaneousPoseStatus() {
+    final advice =
+        _spontaneousPoseAdvice ??
+        const SpontaneousPoseAdvice(
+          title: 'Đang tìm tư thế',
+          detail: 'Hãy đưa người vào khung để nhận gợi ý.',
+        );
+    return Container(
+      key: const ValueKey('spontaneousPoseStatus'),
+      margin: const EdgeInsets.symmetric(horizontal: 32),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.68),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: Colors.lightBlueAccent.withValues(alpha: 0.8),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          const Icon(
+            Icons.touch_app_outlined,
+            color: Colors.lightBlueAccent,
+            size: 20,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  advice.title,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+                Text(
+                  advice.detail,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Tắt gợi ý chụp ngẫu hứng',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+            onPressed: _toggleSpontaneousPoseAssist,
+            icon: const Icon(Icons.close, color: Colors.white70, size: 16),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildPoseAssistStatus() {
@@ -1771,6 +1922,23 @@ class _CameraScreenState extends State<CameraScreen> {
                                   const <JointCorrection>[],
                             ),
                           ),
+                        if (_isSpontaneousPoseAssistEnabled &&
+                            !_isPoseAssistEnabled &&
+                            _detectedPoseFrame?.pose != null &&
+                            _detectedPoseFrame != null &&
+                            _spontaneousPoseAdvice?.corrections.isNotEmpty ==
+                                true)
+                          Positioned.fill(
+                            child: PoseSkeletonOverlay(
+                              pose: _detectedPoseFrame!.pose!,
+                              imageSize: _detectedPoseFrame!.imageSize,
+                              rotation: _detectedPoseFrame!.rotation,
+                              lensDirection: _detectedPoseFrame!.lensDirection,
+                              isMatched: false,
+                              corrections: _spontaneousPoseAdvice!.corrections,
+                              showSkeleton: false,
+                            ),
+                          ),
                         if (_focusPoint != null &&
                             _isExposureControlVisible &&
                             !_areCameraSlidersSuspended)
@@ -1858,6 +2026,18 @@ class _CameraScreenState extends State<CameraScreen> {
                                               : Colors.white,
                                         ),
                                         onPressed: _togglePoseAssist,
+                                      ),
+                                      IconButton(
+                                        tooltip: _isSpontaneousPoseAssistEnabled
+                                            ? 'Tắt gợi ý chụp ngẫu hứng'
+                                            : 'Bật gợi ý chụp ngẫu hứng',
+                                        icon: Icon(
+                                          Icons.person_search_outlined,
+                                          color: _isSpontaneousPoseAssistEnabled
+                                              ? Colors.lightBlueAccent
+                                              : Colors.white,
+                                        ),
+                                        onPressed: _toggleSpontaneousPoseAssist,
                                       ),
                                       IconButton(
                                         tooltip: 'Mở thư viện dáng chụp',
@@ -2097,6 +2277,9 @@ class _CameraScreenState extends State<CameraScreen> {
 
                   if (!_isCapturing && _isPoseAssistEnabled)
                     _buildPoseAssistStatus(),
+
+                  if (!_isCapturing && _isSpontaneousPoseAssistEnabled)
+                    _buildSpontaneousPoseStatus(),
 
                   if (!_isCapturing) _buildBacklightWarning(),
 
