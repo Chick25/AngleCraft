@@ -1867,7 +1867,7 @@ class _CameraScreenState extends State<CameraScreen> {
                           gridType: _gridType,
                           opacity: _gridOpacity,
                         ),
-                        if (_isGridVisible)
+                        if (_isGridVisible && _isGridCompositionAssistEnabled)
                           Positioned(
                             left: 12,
                             right: 12,
@@ -1979,6 +1979,18 @@ class _CameraScreenState extends State<CameraScreen> {
         children: [
           // Keep the preview at the sensor aspect ratio so it is never stretched.
           Positioned.fill(child: _buildCameraFrame()),
+          if (!_isCapturing && _isSpontaneousPoseAssistEnabled)
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 112,
+              left: 16,
+              right: 16,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 340),
+                  child: _buildSpontaneousPoseStatus(),
+                ),
+              ),
+            ),
 
           // 4. Tầng giao diện điều khiển (Control Panel & Thước cân bằng ở trên cùng)
           SafeArea(
@@ -2277,9 +2289,6 @@ class _CameraScreenState extends State<CameraScreen> {
 
                   if (!_isCapturing && _isPoseAssistEnabled)
                     _buildPoseAssistStatus(),
-
-                  if (!_isCapturing && _isSpontaneousPoseAssistEnabled)
-                    _buildSpontaneousPoseStatus(),
 
                   if (!_isCapturing) _buildBacklightWarning(),
 
