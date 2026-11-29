@@ -43,17 +43,119 @@ class PoseSilhouettePainter extends CustomPainter {
 
     switch (pose.style) {
       case PoseStyle.couple:
-        _drawPerson(canvas, paint, centerX: 36, top: 16, scale: 0.88);
-        _drawPerson(canvas, paint, centerX: 64, top: 16, scale: 0.88);
+        _drawPerson(
+          canvas,
+          paint,
+          centerX: 38,
+          top: 16,
+          scale: 0.88,
+          variant: pose.poseVariant,
+          leanDegrees: -4,
+        );
+        _drawPerson(
+          canvas,
+          paint,
+          centerX: 62,
+          top: 16,
+          scale: 0.88,
+          variant: pose.poseVariant,
+          leanDegrees: 4,
+        );
       case PoseStyle.family:
-        _drawPerson(canvas, paint, centerX: 25, top: 18, scale: 0.78);
-        _drawPerson(canvas, paint, centerX: 50, top: 36, scale: 0.58);
-        _drawPerson(canvas, paint, centerX: 75, top: 18, scale: 0.78);
+        if (pose.poseVariant == PoseVariant.familyFour) {
+          _drawPerson(
+            canvas,
+            paint,
+            centerX: 28,
+            top: 20,
+            scale: 0.70,
+            variant: pose.poseVariant,
+          );
+          _drawPerson(
+            canvas,
+            paint,
+            centerX: 72,
+            top: 20,
+            scale: 0.70,
+            variant: pose.poseVariant,
+          );
+          _drawPerson(
+            canvas,
+            paint,
+            centerX: 38,
+            top: 54,
+            scale: 0.43,
+            variant: pose.poseVariant,
+          );
+          _drawPerson(
+            canvas,
+            paint,
+            centerX: 62,
+            top: 54,
+            scale: 0.43,
+            variant: pose.poseVariant,
+          );
+        } else {
+          _drawPerson(
+            canvas,
+            paint,
+            centerX: 25,
+            top: 18,
+            scale: 0.78,
+            variant: pose.poseVariant,
+          );
+          _drawPerson(
+            canvas,
+            paint,
+            centerX: 50,
+            top: 38,
+            scale: 0.58,
+            variant: pose.poseVariant,
+          );
+          _drawPerson(
+            canvas,
+            paint,
+            centerX: 75,
+            top: 18,
+            scale: 0.78,
+            variant: pose.poseVariant,
+          );
+        }
       case PoseStyle.group:
-        _drawPerson(canvas, paint, centerX: 20, top: 27, scale: 0.67);
-        _drawPerson(canvas, paint, centerX: 40, top: 16, scale: 0.82);
-        _drawPerson(canvas, paint, centerX: 60, top: 16, scale: 0.82);
-        _drawPerson(canvas, paint, centerX: 80, top: 27, scale: 0.67);
+        _drawPerson(
+          canvas,
+          paint,
+          centerX: 20,
+          top: 27,
+          scale: 0.67,
+          variant: pose.poseVariant,
+        );
+        _drawPerson(
+          canvas,
+          paint,
+          centerX: 40,
+          top: 16,
+          scale: 0.82,
+          variant: pose.poseVariant,
+          leanDegrees: -5,
+        );
+        _drawPerson(
+          canvas,
+          paint,
+          centerX: 60,
+          top: 16,
+          scale: 0.82,
+          variant: pose.poseVariant,
+          leanDegrees: 5,
+        );
+        _drawPerson(
+          canvas,
+          paint,
+          centerX: 80,
+          top: 27,
+          scale: 0.67,
+          variant: pose.poseVariant,
+        );
       case PoseStyle.walking:
         _drawPerson(
           canvas,
@@ -62,6 +164,8 @@ class PoseSilhouettePainter extends CustomPainter {
           top: 14,
           scale: 0.92,
           walking: true,
+          variant: pose.poseVariant,
+          leanDegrees: pose.poseVariant == PoseVariant.lookout ? 7 : 0,
         );
       case PoseStyle.travel:
         _drawPerson(
@@ -72,6 +176,7 @@ class PoseSilhouettePainter extends CustomPainter {
           scale: 0.92,
           walking: true,
           handOnHip: true,
+          variant: pose.poseVariant,
         );
         _drawBackpack(canvas, paint);
       case PoseStyle.sitting:
@@ -82,6 +187,8 @@ class PoseSilhouettePainter extends CustomPainter {
           top: 14,
           scale: 0.92,
           sitting: true,
+          variant: pose.poseVariant,
+          feminine: pose.category == PoseCategory.individualFemale,
         );
       case PoseStyle.handOnHip:
         _drawPerson(
@@ -91,9 +198,19 @@ class PoseSilhouettePainter extends CustomPainter {
           top: 14,
           scale: 0.92,
           handOnHip: true,
+          variant: pose.poseVariant,
+          feminine: pose.category == PoseCategory.individualFemale,
         );
       case PoseStyle.standing:
-        _drawPerson(canvas, paint, centerX: 50, top: 14, scale: 0.92);
+        _drawPerson(
+          canvas,
+          paint,
+          centerX: 50,
+          top: 14,
+          scale: 0.92,
+          variant: pose.poseVariant,
+          feminine: pose.category == PoseCategory.individualFemale,
+        );
     }
 
     canvas.restore();
@@ -228,10 +345,14 @@ class PoseSilhouettePainter extends CustomPainter {
     bool handOnHip = false,
     bool sitting = false,
     bool walking = false,
+    PoseVariant variant = PoseVariant.relaxed,
+    double leanDegrees = 0,
+    bool feminine = false,
   }) {
     canvas.save();
     canvas
       ..translate(centerX, top)
+      ..rotate(leanDegrees * math.pi / 180)
       ..scale(scale);
 
     final bodyPaint = Paint()
@@ -259,27 +380,45 @@ class PoseSilhouettePainter extends CustomPainter {
         bodyPaint,
       );
 
-    final shirt = Path()
-      ..moveTo(-5, 23)
-      ..quadraticBezierTo(-9, 23, -12, 27)
-      ..lineTo(-17, 38)
-      ..lineTo(-12, 41)
-      ..lineTo(-9, 36)
-      ..lineTo(-8, 52)
-      ..quadraticBezierTo(0, 56, 8, 52)
-      ..lineTo(9, 36)
-      ..lineTo(12, 41)
-      ..lineTo(17, 38)
-      ..lineTo(12, 27)
-      ..quadraticBezierTo(9, 23, 5, 23)
-      ..lineTo(0, 27)
-      ..close();
+    final shirt = feminine
+        ? (Path()
+            ..moveTo(-4, 23)
+            ..quadraticBezierTo(-8, 23, -11, 27)
+            ..lineTo(-15, 38)
+            ..lineTo(-11, 41)
+            ..lineTo(-8, 36)
+            ..lineTo(-7, 48)
+            ..quadraticBezierTo(-6, 51, -8, 53)
+            ..quadraticBezierTo(0, 57, 8, 53)
+            ..quadraticBezierTo(6, 51, 7, 48)
+            ..lineTo(8, 36)
+            ..lineTo(11, 41)
+            ..lineTo(15, 38)
+            ..lineTo(11, 27)
+            ..quadraticBezierTo(8, 23, 4, 23)
+            ..lineTo(0, 27)
+            ..close())
+        : (Path()
+            ..moveTo(-5, 23)
+            ..quadraticBezierTo(-9, 23, -12, 27)
+            ..lineTo(-17, 38)
+            ..lineTo(-12, 41)
+            ..lineTo(-9, 36)
+            ..lineTo(-8, 52)
+            ..quadraticBezierTo(0, 56, 8, 52)
+            ..lineTo(9, 36)
+            ..lineTo(12, 41)
+            ..lineTo(17, 38)
+            ..lineTo(12, 27)
+            ..quadraticBezierTo(9, 23, 5, 23)
+            ..lineTo(0, 27)
+            ..close());
     canvas.drawPath(shirt, bodyPaint);
 
-    final leftHip = Offset(-5, 51);
-    final rightHip = Offset(5, 51);
-    final leftShoulder = const Offset(-10, 27);
-    final rightShoulder = const Offset(10, 27);
+    final leftHip = Offset(feminine ? -7 : -5, feminine ? 52 : 51);
+    final rightHip = Offset(feminine ? 7 : 5, feminine ? 52 : 51);
+    final leftShoulder = Offset(feminine ? -9 : -10, 27);
+    final rightShoulder = Offset(feminine ? 9 : 10, 27);
     final limbPaint = Paint()
       ..color = color
       ..strokeWidth = 6.5
@@ -301,49 +440,118 @@ class PoseSilhouettePainter extends CustomPainter {
     }
 
     if (sitting) {
-      drawLimb(limbPaint, [
-        leftShoulder,
-        const Offset(-15, 39),
-        const Offset(-4, 47),
-      ]);
-      drawLimb(limbPaint, [
-        rightShoulder,
-        const Offset(15, 36),
-        const Offset(5, 47),
-      ]);
-      drawLimb(legPaint, [
-        leftHip,
-        const Offset(-18, 65),
-        const Offset(12, 65),
-        const Offset(20, 82),
-      ]);
-      drawLimb(legPaint, [
-        rightHip,
-        const Offset(13, 64),
-        const Offset(-4, 76),
-        const Offset(-20, 76),
-      ]);
-      canvas
-        ..drawLine(const Offset(20, 82), const Offset(7, 82), limbPaint)
-        ..drawLine(const Offset(-20, 76), const Offset(-30, 76), limbPaint);
+      final isLeaning = variant == PoseVariant.sittingLean;
+      if (isLeaning) {
+        drawLimb(limbPaint, [
+          leftShoulder,
+          const Offset(-13, 40),
+          const Offset(-5, 56),
+        ]);
+        drawLimb(limbPaint, [
+          rightShoulder,
+          const Offset(13, 40),
+          const Offset(5, 56),
+        ]);
+        drawLimb(legPaint, [
+          leftHip,
+          const Offset(-13, 65),
+          const Offset(9, 74),
+          const Offset(18, 91),
+        ]);
+        drawLimb(legPaint, [
+          rightHip,
+          const Offset(13, 65),
+          const Offset(16, 78),
+          const Offset(18, 91),
+        ]);
+        canvas.drawLine(const Offset(18, 91), const Offset(27, 91), limbPaint);
+      } else {
+        drawLimb(limbPaint, [
+          leftShoulder,
+          const Offset(-15, 39),
+          const Offset(-13, 59),
+        ]);
+        drawLimb(limbPaint, [
+          rightShoulder,
+          const Offset(15, 39),
+          const Offset(13, 59),
+        ]);
+        drawLimb(legPaint, [
+          leftHip,
+          const Offset(-18, 64),
+          const Offset(-17, 88),
+          const Offset(-22, 91),
+        ]);
+        drawLimb(legPaint, [
+          rightHip,
+          const Offset(18, 64),
+          const Offset(17, 88),
+          const Offset(22, 91),
+        ]);
+        canvas
+          ..drawLine(const Offset(-22, 91), const Offset(-29, 91), limbPaint)
+          ..drawLine(const Offset(22, 91), const Offset(29, 91), limbPaint);
+      }
     } else {
-      drawLimb(
-        limbPaint,
-        handOnHip
-            ? [leftShoulder, const Offset(-15, 40), const Offset(-9, 51)]
-            : [leftShoulder, const Offset(-15, 40), const Offset(-12, 52)],
-      );
-      drawLimb(
-        limbPaint,
-        handOnHip
-            ? [rightShoulder, const Offset(16, 39), const Offset(7, 49)]
-            : [rightShoulder, const Offset(15, 40), const Offset(12, 52)],
-      );
+      final leftArm = switch (variant) {
+        PoseVariant.crossedArms => [
+          leftShoulder,
+          const Offset(-12, 43),
+          const Offset(8, 48),
+        ],
+        PoseVariant.lookout => [
+          leftShoulder,
+          const Offset(-16, 26),
+          const Offset(-6, 10),
+        ],
+        _
+            when variant == PoseVariant.confident ||
+                variant == PoseVariant.elegant ||
+                handOnHip =>
+          [leftShoulder, const Offset(-15, 40), const Offset(-9, 51)],
+        _ => [leftShoulder, const Offset(-15, 40), const Offset(-12, 52)],
+      };
+      final rightArm = switch (variant) {
+        PoseVariant.crossedArms => [
+          rightShoulder,
+          const Offset(12, 43),
+          const Offset(-8, 48),
+        ],
+        PoseVariant.lookout => [
+          rightShoulder,
+          const Offset(17, 38),
+          const Offset(12, 52),
+        ],
+        _
+            when variant == PoseVariant.elegant ||
+                variant == PoseVariant.confident ||
+                handOnHip =>
+          [rightShoulder, const Offset(16, 39), const Offset(7, 49)],
+        _ => [rightShoulder, const Offset(15, 40), const Offset(12, 52)],
+      };
+      drawLimb(limbPaint, leftArm);
+      drawLimb(limbPaint, rightArm);
 
-      final leftKnee = walking ? const Offset(-15, 70) : const Offset(-7, 74);
-      final rightKnee = walking ? const Offset(16, 68) : const Offset(7, 74);
-      final leftAnkle = walking ? const Offset(-24, 91) : const Offset(-10, 96);
-      final rightAnkle = walking ? const Offset(9, 91) : const Offset(10, 96);
+      final leftKnee = variant == PoseVariant.oneLeg
+          ? const Offset(-13, 72)
+          : walking
+          ? const Offset(-15, 70)
+          : const Offset(-7, 74);
+      final rightKnee = variant == PoseVariant.oneLeg
+          ? const Offset(10, 74)
+          : walking
+          ? const Offset(16, 68)
+          : const Offset(7, 74);
+      final leftAnkle = variant == PoseVariant.oneLeg
+          ? const Offset(-18, 96)
+          : walking
+          ? const Offset(-24, 91)
+          : const Offset(-10, 96);
+      final rightAnkle = variant == PoseVariant.oneLeg
+          ? const Offset(12, 96)
+          : walking
+          ? const Offset(9, 91)
+          : const Offset(10, 96);
       drawLimb(legPaint, [leftHip, leftKnee, leftAnkle]);
       drawLimb(legPaint, [rightHip, rightKnee, rightAnkle]);
 
@@ -357,12 +565,25 @@ class PoseSilhouettePainter extends CustomPainter {
       ..lineTo(0, 50)
       ..moveTo(-8, 52)
       ..quadraticBezierTo(0, 55, 8, 52);
-    final hair = Path()
-      ..moveTo(-6, 8)
-      ..quadraticBezierTo(-5, 1, 1, 3)
-      ..quadraticBezierTo(7, 3, 6, 9)
-      ..quadraticBezierTo(1, 6, -6, 8)
-      ..close();
+    final hair = feminine
+        ? (Path()
+            ..moveTo(-6, 8)
+            ..quadraticBezierTo(-5, 1, 1, 3)
+            ..quadraticBezierTo(7, 3, 6, 9)
+            ..lineTo(8, 20)
+            ..quadraticBezierTo(7, 24, 4, 20)
+            ..lineTo(4, 9)
+            ..quadraticBezierTo(0, 6, -4, 9)
+            ..lineTo(-4, 20)
+            ..quadraticBezierTo(-7, 24, -8, 20)
+            ..lineTo(-6, 8)
+            ..close())
+        : (Path()
+            ..moveTo(-6, 8)
+            ..quadraticBezierTo(-5, 1, 1, 3)
+            ..quadraticBezierTo(7, 3, 6, 9)
+            ..quadraticBezierTo(1, 6, -6, 8)
+            ..close());
     canvas
       ..drawPath(shirtSeam, detailPaint)
       ..drawPath(hair, hairPaint)

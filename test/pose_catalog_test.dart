@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'dart:io';
 
 import 'package:angle_craft/data/sample_poses.dart';
@@ -11,6 +13,21 @@ import 'package:hive/hive.dart';
 
 void main() {
   late Directory storageDirectory;
+
+  Future<Uint8List> renderPose(PoseItem pose) async {
+    const size = Size(100, 150);
+    final recorder = ui.PictureRecorder();
+    PoseSilhouettePainter(pose: pose).paint(Canvas(recorder), size);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(100, 150);
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    image.dispose();
+    picture.dispose();
+    if (data == null) {
+      throw StateError('Unable to render pose for comparison.');
+    }
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  }
 
   setUpAll(() async {
     storageDirectory = await Directory.systemTemp.createTemp(
@@ -34,6 +51,71 @@ void main() {
     expect(
       samplePoses.map((pose) => pose.id).toSet().length,
       samplePoses.length,
+    );
+    expect(samplePoses.map((pose) => pose.id), isNot(contains('couple-walk')));
+  });
+
+  test('sample poses use distinct titles and presentation variants', () {
+    expect(
+      samplePoses.map((pose) => pose.title).toSet().length,
+      samplePoses.length,
+    );
+    expect(
+      samplePoses.map((pose) => pose.poseVariant).toSet().length,
+      greaterThan(8),
+    );
+
+    final coupleClose = samplePoses.firstWhere(
+      (pose) => pose.id == 'couple-close',
+    );
+    expect(coupleClose.poseVariant, PoseVariant.coupleClose);
+
+    final familyThree = samplePoses.firstWhere(
+      (pose) => pose.id == 'family-three',
+    );
+    final familyFour = samplePoses.firstWhere(
+      (pose) => pose.id == 'family-four',
+    );
+    expect(familyThree.poseVariant, PoseVariant.familyThree);
+    expect(familyFour.poseVariant, PoseVariant.familyFour);
+  });
+
+  test('female and seated pose variants have distinct silhouettes', () async {
+    final male = PoseItem(
+      id: 'male-standing',
+      title: 'Standing',
+      description: '',
+      category: PoseCategory.individualMale,
+      style: PoseStyle.standing,
+    );
+    final female = PoseItem(
+      id: 'female-standing',
+      title: 'Standing',
+      description: '',
+      category: PoseCategory.individualFemale,
+      style: PoseStyle.standing,
+    );
+    final relaxed = PoseItem(
+      id: 'female-sitting-relaxed',
+      title: 'Relaxed',
+      description: '',
+      category: PoseCategory.individualFemale,
+      style: PoseStyle.sitting,
+      poseVariant: PoseVariant.sitting,
+    );
+    final graceful = PoseItem(
+      id: 'female-sitting-graceful',
+      title: 'Graceful',
+      description: '',
+      category: PoseCategory.individualFemale,
+      style: PoseStyle.sitting,
+      poseVariant: PoseVariant.sittingLean,
+    );
+
+    expect(await renderPose(male), isNot(equals(await renderPose(female))));
+    expect(
+      await renderPose(relaxed),
+      isNot(equals(await renderPose(graceful))),
     );
   });
 

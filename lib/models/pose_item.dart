@@ -13,6 +13,24 @@ enum PoseStyle {
   travel,
 }
 
+enum PoseVariant {
+  relaxed,
+  confident,
+  elegant,
+  sitting,
+  sittingLean,
+  coupleClose,
+  coupleWalk,
+  familyThree,
+  familyFour,
+  friendsGroup,
+  walking,
+  lookout,
+  backpack,
+  crossedArms,
+  oneLeg,
+}
+
 extension PoseCategoryLabel on PoseCategory {
   String get label => switch (this) {
     PoseCategory.individualMale => 'Cá nhân · Nam',
@@ -32,6 +50,7 @@ class PoseItem {
   final Map<String, Offset>? customLandmarks;
   final bool landmarksAreViewerRelative;
   final double? recommendedTiltDegrees;
+  final PoseVariant poseVariant;
 
   const PoseItem({
     required this.id,
@@ -42,6 +61,7 @@ class PoseItem {
     this.customLandmarks,
     this.landmarksAreViewerRelative = false,
     this.recommendedTiltDegrees,
+    this.poseVariant = PoseVariant.relaxed,
   });
 
   bool get isCustom => customLandmarks != null;
@@ -54,6 +74,7 @@ class PoseItem {
     'style': style.name,
     'landmarksAreViewerRelative': landmarksAreViewerRelative,
     'recommendedTiltDegrees': recommendedTiltDegrees,
+    'poseVariant': poseVariant.name,
     'customLandmarks': customLandmarks?.map(
       (name, point) => MapEntry(name, [point.dx, point.dy]),
     ),
@@ -82,6 +103,9 @@ class PoseItem {
           id.startsWith('custom-'),
       recommendedTiltDegrees: (map['recommendedTiltDegrees'] as num?)
           ?.toDouble(),
+      poseVariant: map['poseVariant'] is String
+          ? PoseVariant.values.byName(map['poseVariant'] as String)
+          : PoseVariant.relaxed,
     );
   }
 }
