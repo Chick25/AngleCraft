@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../app_theme.dart';
 import '../services/media_gallery_service.dart';
 
 class GalleryScreen extends StatefulWidget {
@@ -41,12 +42,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF101010),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF101010),
-        foregroundColor: Colors.white,
-        title: const Text('Ảnh đã chụp'),
-      ),
+      backgroundColor: AppTheme.background,
+      appBar: AppBar(title: const Text('Ảnh đã chụp')),
       body: FutureBuilder<List<File>>(
         future: _photosFuture,
         builder: (context, snapshot) {

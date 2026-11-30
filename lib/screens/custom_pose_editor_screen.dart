@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../app_theme.dart';
 import '../models/pose_item.dart';
 import '../services/storage_service.dart';
 import '../widgets/pose_silhouette.dart';
@@ -193,12 +194,8 @@ class _CustomPoseEditorScreenState extends State<CustomPoseEditorScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF101010),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF101010),
-        foregroundColor: Colors.white,
-        title: const Text('Tạo dáng tùy chỉnh'),
-      ),
+      backgroundColor: AppTheme.background,
+      appBar: AppBar(title: const Text('Tạo dáng tùy chỉnh')),
       body: SafeArea(
         child: ListView(
           physics: _activeJoint == null

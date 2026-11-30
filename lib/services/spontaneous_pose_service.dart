@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
@@ -8,13 +9,17 @@ class SpontaneousPoseAdvice {
   final String title;
   final String detail;
   final List<JointCorrection> corrections;
+  final SpontaneousPoseCategory category;
 
   const SpontaneousPoseAdvice({
     required this.title,
     required this.detail,
     this.corrections = const [],
+    this.category = SpontaneousPoseCategory.unknown,
   });
 }
+
+enum SpontaneousPoseCategory { unknown, standing, sitting }
 
 class SpontaneousPoseService {
   static const _confidenceThreshold = 0.5;
@@ -67,6 +72,53 @@ class SpontaneousPoseService {
       );
     }
 
+    final leftKneeAngle = _angleAtJoint(leftHip, leftKnee, leftAnkle);
+    final rightKneeAngle = _angleAtJoint(rightHip, rightKnee, rightAnkle);
+    final leftHipKneeDistance = (leftKnee.y - leftHip.y).abs() / torsoLength;
+    final rightHipKneeDistance = (rightKnee.y - rightHip.y).abs() / torsoLength;
+    final averageKneeAngle = (leftKneeAngle + rightKneeAngle) / 2;
+    final averageHipKneeDistance =
+        (leftHipKneeDistance + rightHipKneeDistance) / 2;
+    final isSeated =
+        averageKneeAngle < 150 &&
+        averageHipKneeDistance < 0.58 &&
+        (leftHipKneeDistance < 0.62 || rightHipKneeDistance < 0.62);
+    if (isSeated) {
+      final shoulderTilt = (leftShoulder.y - rightShoulder.y).abs();
+      if (shoulderTilt / shoulderWidth > 0.12) {
+        final higherShoulder = leftShoulder.y < rightShoulder.y
+            ? PoseLandmarkType.leftShoulder
+            : PoseLandmarkType.rightShoulder;
+        final higherPoint = higherShoulder == PoseLandmarkType.leftShoulder
+            ? leftShoulder
+            : rightShoulder;
+        final lowerPoint = higherShoulder == PoseLandmarkType.leftShoulder
+            ? rightShoulder
+            : leftShoulder;
+        final side = higherShoulder == PoseLandmarkType.leftShoulder
+            ? 'trái'
+            : 'phải';
+        return SpontaneousPoseAdvice(
+          title: 'Nhận diện dáng ngồi',
+          detail: 'Thả vai $side nhẹ và giữ lưng thoải mái khi ngồi.',
+          category: SpontaneousPoseCategory.sitting,
+          corrections: [
+            JointCorrection(
+              joint: higherShoulder,
+              delta: Offset(0, lowerPoint.y - higherPoint.y),
+              proximity: 0,
+            ),
+          ],
+        );
+      }
+      return const SpontaneousPoseAdvice(
+        title: 'Nhận diện dáng ngồi',
+        detail:
+            'Khi ngồi, giữ lưng thẳng nhẹ, đặt vai cân và tạo góc tự nhiên ở đầu gối.',
+        category: SpontaneousPoseCategory.sitting,
+      );
+    }
+
     final legsAreStanding =
         leftKnee.y - leftHip.y > torsoLength * 0.25 &&
         rightKnee.y - rightHip.y > torsoLength * 0.25 &&
@@ -76,6 +128,7 @@ class SpontaneousPoseService {
       return const SpontaneousPoseAdvice(
         title: 'Chưa nhận diện dáng đứng',
         detail: 'Đứng thẳng và lùi nhẹ để thấy rõ toàn thân.',
+        category: SpontaneousPoseCategory.unknown,
       );
     }
 
@@ -96,6 +149,7 @@ class SpontaneousPoseService {
       return SpontaneousPoseAdvice(
         title: 'Thả vai cân hơn',
         detail: 'Hạ vai $side của người mẫu nhẹ để hai vai cân hơn.',
+        category: SpontaneousPoseCategory.standing,
         corrections: [
           JointCorrection(
             joint: higherShoulder,
@@ -126,6 +180,7 @@ class SpontaneousPoseService {
       return const SpontaneousPoseAdvice(
         title: 'Đưa hai tay vào khung',
         detail: 'Cần nhìn rõ khuỷu tay và cổ tay để chỉ cách tạo dáng.',
+        category: SpontaneousPoseCategory.standing,
       );
     }
 
@@ -143,6 +198,7 @@ class SpontaneousPoseService {
       return SpontaneousPoseAdvice(
         title: 'Tư thế sẵn sàng',
         detail: 'Tay ${arm.side} đã gần hông. Giữ dáng và thử nghiêng nhẹ vai.',
+        category: SpontaneousPoseCategory.standing,
       );
     }
 
@@ -155,6 +211,7 @@ class SpontaneousPoseService {
       title: 'Đưa tay ${arm.side} lên hông',
       detail:
           'Đưa bàn tay ${arm.side} của người mẫu về phía hông ${arm.side}, gập khuỷu tay nhẹ.',
+      category: SpontaneousPoseCategory.standing,
       corrections: [
         JointCorrection(
           joint: arm.wristType,
@@ -167,6 +224,23 @@ class SpontaneousPoseService {
 
   static double _distance(PoseLandmark first, PoseLandmark second) =>
       Offset(first.x - second.x, first.y - second.y).distance;
+
+  static double _angleAtJoint(
+    PoseLandmark first,
+    PoseLandmark joint,
+    PoseLandmark third,
+  ) {
+    final fromJointToFirst = Offset(first.x - joint.x, first.y - joint.y);
+    final fromJointToThird = Offset(third.x - joint.x, third.y - joint.y);
+    final lengths = fromJointToFirst.distance * fromJointToThird.distance;
+    if (lengths == 0) return 180;
+    final cosine =
+        (fromJointToFirst.dx * fromJointToThird.dx +
+            fromJointToFirst.dy * fromJointToThird.dy) /
+        lengths;
+    final clampedCosine = cosine.clamp(-1.0, 1.0);
+    return math.acos(clampedCosine) * 180 / math.pi;
+  }
 
   static PoseLandmark? _landmark(Pose pose, PoseLandmarkType type) {
     final landmark = pose.landmarks[type];

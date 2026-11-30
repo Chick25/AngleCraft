@@ -1,6 +1,7 @@
 import 'package:angle_craft/screens/camera_screen.dart';
 import 'package:flutter/material.dart';
 
+import 'app_theme.dart';
 import 'services/storage_service.dart';
 
 Future<void> main() async {
@@ -16,10 +17,9 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
+      title: 'AngleCraft',
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.dark(),
       home: const CameraScreen(),
     );
   }

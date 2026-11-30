@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../app_theme.dart';
 import '../models/saved_angle.dart';
 import '../services/storage_service.dart';
 
@@ -131,10 +132,8 @@ class _AngleVaultScreenState extends State<AngleVaultScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF101010),
+      backgroundColor: AppTheme.background,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF101010),
-        foregroundColor: Colors.white,
         title: const Text('Angle Vault'),
         actions: [
           IconButton(
@@ -218,8 +217,8 @@ class _AngleCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF202020),
-        borderRadius: BorderRadius.circular(18),
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(22),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(

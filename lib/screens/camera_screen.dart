@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../app_theme.dart';
 import '../data/sample_poses.dart';
 import '../models/saved_angle.dart';
 import '../widgets/ghost_overlay.dart';
@@ -35,9 +36,11 @@ class CameraScreen extends StatefulWidget {
   State<CameraScreen> createState() => _CameraScreenState();
 }
 
-class _CameraScreenState extends State<CameraScreen> {
-  static const _poseFrameInterval = Duration(milliseconds: 100);
-  static const _spontaneousPoseFrameInterval = Duration(milliseconds: 500);
+class _CameraScreenState extends State<CameraScreen>
+    with WidgetsBindingObserver {
+  static const _poseFrameInterval = Duration(milliseconds: 180);
+  static const _spontaneousPoseFrameInterval = Duration(milliseconds: 800);
+  static const _backlightOnlyFrameInterval = Duration(milliseconds: 1000);
 
   final CameraService _cameraService = CameraService();
   final PoseDetectionService _poseDetectionService = PoseDetectionService();
@@ -95,10 +98,14 @@ class _CameraScreenState extends State<CameraScreen> {
   bool _areCameraSlidersSuspended = false;
   Future<void>? _poseStreamStart;
   DateTime? _lastPoseFrameStartedAt;
+  bool _isPoseFrameProcessing = false;
   int _poseMatchStreak = 0;
   DetectedPoseFrame? _detectedPoseFrame;
   PoseMatchResult? _poseMatchResult;
   SpontaneousPoseAdvice? _spontaneousPoseAdvice;
+  SpontaneousPoseCategory _spontaneousPoseCategory =
+      SpontaneousPoseCategory.unknown;
+  int _spontaneousCategoryStreak = 0;
   String? _gridCompositionAdvice;
   PoseMatchDifficulty _poseDifficulty = PoseMatchDifficulty.medium;
   LevelDisplayMode _levelDisplayMode = LevelDisplayMode.auto;
@@ -123,8 +130,13 @@ class _CameraScreenState extends State<CameraScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initCamera();
     _loadCameraSettings();
+    _startListeningToLevel();
+  }
+
+  void _startListeningToLevel() {
     _sensorService.startListening(
       (roll, pitch) {
         _levelReading.value = (roll: roll, pitch: pitch);
@@ -140,6 +152,22 @@ class _CameraScreenState extends State<CameraScreen> {
         });
       },
     );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startListeningToLevel();
+      unawaited(_syncCameraAnalysisStream());
+      return;
+    }
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _sensorService.stopListening();
+      final controller = _cameraService.controller;
+      if (controller != null) unawaited(_stopImageStream(controller));
+    }
   }
 
   Future<void> _loadCameraSettings() async {
@@ -263,6 +291,7 @@ class _CameraScreenState extends State<CameraScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _zoomDebounce?.cancel();
     _exposureDebounce?.cancel();
     _focusIndicatorTimer?.cancel();
@@ -851,6 +880,8 @@ class _CameraScreenState extends State<CameraScreen> {
       setState(() {
         _isSpontaneousPoseAssistEnabled = false;
         _spontaneousPoseAdvice = null;
+        _spontaneousPoseCategory = SpontaneousPoseCategory.unknown;
+        _spontaneousCategoryStreak = 0;
         if (!_isPoseAssistEnabled && !_isGridCompositionAssistEnabled) {
           _lastPoseFrameStartedAt = null;
           _detectedPoseFrame = null;
@@ -887,6 +918,8 @@ class _CameraScreenState extends State<CameraScreen> {
         title: 'Đang tìm người',
         detail: 'Hãy đưa người và hai vai vào khung rõ hơn.',
       );
+      _spontaneousPoseCategory = SpontaneousPoseCategory.unknown;
+      _spontaneousCategoryStreak = 0;
     });
     try {
       await _ensurePoseStream(controller);
@@ -1454,15 +1487,16 @@ class _CameraScreenState extends State<CameraScreen> {
     CameraController controller,
   ) async {
     final targetPose = _selectedCatalogPose ?? _selectedUploadedPose;
-    if (!_shouldAnalyzeCameraFrames) {
+    if (!_shouldAnalyzeCameraFrames || _isPoseFrameProcessing) {
       return;
     }
     final now = DateTime.now();
     final lastFrameStartedAt = _lastPoseFrameStartedAt;
-    final frameInterval =
-        _isSpontaneousPoseAssistEnabled &&
-            !_isPoseAssistEnabled &&
-            !_isGridCompositionAssistEnabled
+    final frameInterval = !_hasActivePoseGuides
+        ? _backlightOnlyFrameInterval
+        : _isSpontaneousPoseAssistEnabled &&
+              !_isPoseAssistEnabled &&
+              !_isGridCompositionAssistEnabled
         ? _spontaneousPoseFrameInterval
         : _poseFrameInterval;
     if (lastFrameStartedAt != null &&
@@ -1470,32 +1504,33 @@ class _CameraScreenState extends State<CameraScreen> {
       return;
     }
     _lastPoseFrameStartedAt = now;
-
-    if (_backlightWarningEnabled) {
-      final backlightRotation = PoseDetectionService.rotationForCamera(
-        controller.description,
-        controller.value.deviceOrientation,
-      );
-      final backlightWarning = BacklightWarningService.evaluate(
-        image,
-        null,
-        sensitivity: _backlightSensitivity,
-        rotation: backlightRotation,
-      );
-      _updateBacklightWarning(backlightWarning);
-    }
-
-    if (!_isPoseAssistEnabled &&
-        !_isSpontaneousPoseAssistEnabled &&
-        !_isGridCompositionAssistEnabled) {
-      return;
-    }
-
-    if (_isPoseAssistEnabled && targetPose == null) {
-      return;
-    }
+    _isPoseFrameProcessing = true;
 
     try {
+      if (_backlightWarningEnabled) {
+        final backlightRotation = PoseDetectionService.rotationForCamera(
+          controller.description,
+          controller.value.deviceOrientation,
+        );
+        final backlightWarning = BacklightWarningService.evaluate(
+          image,
+          null,
+          sensitivity: _backlightSensitivity,
+          rotation: backlightRotation,
+        );
+        _updateBacklightWarning(backlightWarning);
+      }
+
+      if (!_isPoseAssistEnabled &&
+          !_isSpontaneousPoseAssistEnabled &&
+          !_isGridCompositionAssistEnabled) {
+        return;
+      }
+
+      if (_isPoseAssistEnabled && targetPose == null) {
+        return;
+      }
+
       final frame = await _poseDetectionService.processImage(
         image,
         controller.description,
@@ -1526,12 +1561,33 @@ class _CameraScreenState extends State<CameraScreen> {
       final nextPoseMatchStreak = result?.isMatched == true
           ? (_poseMatchStreak + 1).clamp(0, 3).toInt()
           : 0;
+      var stableSpontaneousAdvice = _spontaneousPoseAdvice;
+      if (_isSpontaneousPoseAssistEnabled && spontaneousAdvice != null) {
+        if (spontaneousAdvice.category == SpontaneousPoseCategory.unknown) {
+          _spontaneousPoseCategory = SpontaneousPoseCategory.unknown;
+          _spontaneousCategoryStreak = 0;
+          stableSpontaneousAdvice = spontaneousAdvice;
+        } else if (spontaneousAdvice.category == _spontaneousPoseCategory) {
+          _spontaneousCategoryStreak = (_spontaneousCategoryStreak + 1)
+              .clamp(0, 3)
+              .toInt();
+          if (_spontaneousCategoryStreak >= 2) {
+            stableSpontaneousAdvice = spontaneousAdvice;
+          }
+        } else {
+          _spontaneousPoseCategory = spontaneousAdvice.category;
+          _spontaneousCategoryStreak = 1;
+          if (_spontaneousPoseAdvice == null) {
+            stableSpontaneousAdvice = spontaneousAdvice;
+          }
+        }
+      }
       setState(() {
         _detectedPoseFrame = frame;
         _poseMatchResult = result;
         _poseMatchStreak = nextPoseMatchStreak;
         _gridCompositionAdvice = compositionAdvice;
-        _spontaneousPoseAdvice = spontaneousAdvice;
+        _spontaneousPoseAdvice = stableSpontaneousAdvice;
       });
       if (!wasMatched && nextPoseMatchStreak >= 3) {
         _showPoseMatchCelebration();
@@ -1557,6 +1613,8 @@ class _CameraScreenState extends State<CameraScreen> {
       messenger.showSnackBar(
         SnackBar(content: Text('Lỗi phân tích chủ thể: $error')),
       );
+    } finally {
+      _isPoseFrameProcessing = false;
     }
   }
 
@@ -2019,8 +2077,10 @@ class _CameraScreenState extends State<CameraScreen> {
                                     "AngleCraft",
                                     style: TextStyle(
                                       color: Colors.white,
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.bold,
+                                      fontSize: 20,
+                                      height: 1,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: -0.6,
                                     ),
                                   ),
                                   Row(
@@ -2094,86 +2154,103 @@ class _CameraScreenState extends State<CameraScreen> {
                                   ),
                                 ],
                               ),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                children: [
-                                  if (_backlightWarningEnabled)
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 4),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 6,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black54,
-                                          borderRadius: BorderRadius.circular(
-                                            16,
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xB312151A),
+                                    borderRadius: BorderRadius.circular(18),
+                                    border: Border.all(
+                                      color: const Color(0x26FFFFFF),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (_backlightWarningEnabled)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 4,
+                                          ),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 6,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: Colors.black54,
+                                              borderRadius:
+                                                  BorderRadius.circular(16),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const Icon(
+                                                  Icons.wb_sunny_outlined,
+                                                  color: Colors.greenAccent,
+                                                  size: 15,
+                                                ),
+                                                const SizedBox(width: 5),
+                                                Text(
+                                                  _cameraService
+                                                              .controller
+                                                              ?.value
+                                                              .isStreamingImages ==
+                                                          true
+                                                      ? 'Đang theo dõi sáng'
+                                                      : 'Đang bật cảnh báo',
+                                                  style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 10,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
                                           ),
                                         ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            const Icon(
-                                              Icons.wb_sunny_outlined,
-                                              color: Colors.greenAccent,
-                                              size: 15,
-                                            ),
-                                            const SizedBox(width: 5),
-                                            Text(
-                                              _cameraService
-                                                          .controller
-                                                          ?.value
-                                                          .isStreamingImages ==
-                                                      true
-                                                  ? 'Đang theo dõi sáng'
-                                                  : 'Đang bật cảnh báo',
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 10,
-                                              ),
-                                            ),
-                                          ],
+                                      IconButton(
+                                        tooltip: _isGridCompositionAssistEnabled
+                                            ? 'Tắt gợi ý căn lưới bằng AI'
+                                            : 'Bật gợi ý căn lưới bằng AI',
+                                        icon: Icon(
+                                          Icons.auto_awesome,
+                                          color: _isGridCompositionAssistEnabled
+                                              ? Colors.yellowAccent
+                                              : Colors.white,
+                                        ),
+                                        onPressed: _toggleGridCompositionAssist,
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Mở bộ sưu tập ảnh',
+                                        onPressed: _openGallery,
+                                        icon: const Icon(
+                                          Icons.photo_library_outlined,
+                                          color: Colors.white,
                                         ),
                                       ),
-                                    ),
-                                  IconButton(
-                                    tooltip: _isGridCompositionAssistEnabled
-                                        ? 'Tắt gợi ý căn lưới bằng AI'
-                                        : 'Bật gợi ý căn lưới bằng AI',
-                                    icon: Icon(
-                                      Icons.auto_awesome,
-                                      color: _isGridCompositionAssistEnabled
-                                          ? Colors.yellowAccent
-                                          : Colors.white,
-                                    ),
-                                    onPressed: _toggleGridCompositionAssist,
+                                      IconButton(
+                                        tooltip: 'Mở Angle Vault',
+                                        onPressed: _openAngleVault,
+                                        icon: const Icon(
+                                          Icons.bookmarks_outlined,
+                                          color: Colors.yellowAccent,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Cài đặt',
+                                        onPressed: _openSettings,
+                                        icon: const Icon(
+                                          Icons.settings_outlined,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  IconButton(
-                                    tooltip: 'Mở bộ sưu tập ảnh',
-                                    onPressed: _openGallery,
-                                    icon: const Icon(
-                                      Icons.photo_library_outlined,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Mở Angle Vault',
-                                    onPressed: _openAngleVault,
-                                    icon: const Icon(
-                                      Icons.bookmarks_outlined,
-                                      color: Colors.yellowAccent,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Cài đặt',
-                                    onPressed: _openSettings,
-                                    icon: const Icon(
-                                      Icons.settings_outlined,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
                               if (_selectedPosePath != null ||
                                   _selectedCatalogPose != null)
@@ -2298,63 +2375,86 @@ class _CameraScreenState extends State<CameraScreen> {
                   // Footer nút chụp ảnh và chọn dáng
                   if (!_isCapturing)
                     Padding(
-                      padding: const EdgeInsets.all(24.0),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: [
-                          // Nút mở bộ sưu tập chọn dáng
-                          IconButton(
-                            icon: _isPickingPose
-                                ? const SizedBox(
-                                    width: 24,
-                                    height: 24,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.yellowAccent,
-                                    ),
-                                  )
-                                : const Icon(
-                                    Icons.add_photo_alternate_outlined,
-                                    color: Colors.white,
-                                    size: 32,
-                                  ),
-                            tooltip: _selectedPosePath == null
-                                ? 'Chọn ảnh mẫu từ thư viện'
-                                : 'Đổi ảnh mẫu',
-                            onPressed: _isPickingPose ? null : _pickGhostImage,
-                          ),
-                          // Nút chụp ảnh chính
-                          FloatingActionButton(
-                            backgroundColor: Colors.yellowAccent,
-                            onPressed: _isCaptureInProgress
-                                ? null
-                                : _capturePhoto,
-                            child: _isCaptureInProgress
-                                ? const SizedBox(
-                                    width: 26,
-                                    height: 26,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 3,
-                                      color: Colors.black,
-                                    ),
-                                  )
-                                : const Icon(
-                                    Icons.camera,
-                                    color: Colors.black,
-                                    size: 36,
-                                  ),
-                          ),
-                          // Nút cài đặt/thêm hiệu ứng
-                          IconButton(
-                            icon: const Icon(
-                              Icons.tune,
-                              color: Colors.white,
-                              size: 32,
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+                      child: Container(
+                        height: 82,
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        decoration: BoxDecoration(
+                          color: const Color(0xCC101318),
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(color: const Color(0x26FFFFFF)),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x66000000),
+                              blurRadius: 24,
+                              offset: Offset(0, 8),
                             ),
-                            tooltip: 'Điều chỉnh độ mờ',
-                            onPressed: _showGridSettings,
-                          ),
-                        ],
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            // Nút mở bộ sưu tập chọn dáng
+                            IconButton(
+                              icon: _isPickingPose
+                                  ? const SizedBox(
+                                      width: 24,
+                                      height: 24,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.yellowAccent,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.add_photo_alternate_outlined,
+                                      color: Colors.white,
+                                      size: 32,
+                                    ),
+                              tooltip: _selectedPosePath == null
+                                  ? 'Chọn ảnh mẫu từ thư viện'
+                                  : 'Đổi ảnh mẫu',
+                              onPressed: _isPickingPose
+                                  ? null
+                                  : _pickGhostImage,
+                            ),
+                            // Nút chụp ảnh chính
+                            FloatingActionButton(
+                              elevation: 8,
+                              highlightElevation: 12,
+                              backgroundColor: AppTheme.accent,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(24),
+                              ),
+                              onPressed: _isCaptureInProgress
+                                  ? null
+                                  : _capturePhoto,
+                              child: _isCaptureInProgress
+                                  ? const SizedBox(
+                                      width: 26,
+                                      height: 26,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 3,
+                                        color: Colors.black,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.camera,
+                                      color: Colors.black,
+                                      size: 36,
+                                    ),
+                            ),
+                            // Nút cài đặt/thêm hiệu ứng
+                            IconButton(
+                              icon: const Icon(
+                                Icons.tune,
+                                color: Colors.white,
+                                size: 32,
+                              ),
+                              tooltip: 'Điều chỉnh độ mờ',
+                              onPressed: _showGridSettings,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                 ],

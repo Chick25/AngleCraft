@@ -7,16 +7,14 @@ typedef SensorLevelCallback = void Function(double roll, double pitch);
 typedef SensorErrorCallback = void Function(Object error);
 
 class SensorService {
-  static const _samplingPeriod = Duration(milliseconds: 50);
+  static const _samplingPeriod = Duration(milliseconds: 100);
 
   SensorService({
     Stream<AccelerometerEvent>? accelerometerEvents,
     Stream<GyroscopeEvent>? gyroscopeEvents,
   }) : _accelerometerEvents =
            accelerometerEvents ??
-           accelerometerEventStream(
-             samplingPeriod: _samplingPeriod,
-           ),
+           accelerometerEventStream(samplingPeriod: _samplingPeriod),
        _gyroscopeEvents =
            gyroscopeEvents ??
            gyroscopeEventStream(samplingPeriod: _samplingPeriod);
@@ -57,60 +55,57 @@ class SensorService {
     _gyroBiasX = 0;
     _gyroBiasZ = 0;
 
-    _accelerometerSubscription = _accelerometerEvents
-        .listen(
-          (event) {
-            if (!_hasGravityReading) {
-              _gravityX = event.x;
-              _gravityY = event.y;
-              _gravityZ = event.z;
-              _hasGravityReading = true;
-            } else {
-              _gravityX += _gravityFilterFactor * (event.x - _gravityX);
-              _gravityY += _gravityFilterFactor * (event.y - _gravityY);
-              _gravityZ += _gravityFilterFactor * (event.z - _gravityZ);
-            }
+    _accelerometerSubscription = _accelerometerEvents.listen((event) {
+      if (!_hasGravityReading) {
+        _gravityX = event.x;
+        _gravityY = event.y;
+        _gravityZ = event.z;
+        _hasGravityReading = true;
+      } else {
+        _gravityX += _gravityFilterFactor * (event.x - _gravityX);
+        _gravityY += _gravityFilterFactor * (event.y - _gravityY);
+        _gravityZ += _gravityFilterFactor * (event.z - _gravityZ);
+      }
 
-            final accelerometerRoll = atan2(_gravityX, _gravityY) *
-                _radiansToDegrees;
-            final accelerometerPitch =
-                atan2(_gravityZ, sqrt(_gravityX * _gravityX + _gravityY * _gravityY)) *
-                _radiansToDegrees;
+      final accelerometerRoll = atan2(_gravityX, _gravityY) * _radiansToDegrees;
+      final accelerometerPitch =
+          atan2(
+            _gravityZ,
+            sqrt(_gravityX * _gravityX + _gravityY * _gravityY),
+          ) *
+          _radiansToDegrees;
 
-            if (_lastGyroscopeTimestamp == null) {
-              _roll = accelerometerRoll;
-              _pitch = accelerometerPitch;
-            } else {
-              _roll = _fuseAngle(_roll, accelerometerRoll);
-              _pitch = _fuseAngle(_pitch, accelerometerPitch);
-            }
-            _emitStableReading(onSensorChanged);
-          },
-          onError: (Object error) => onError?.call(error),
-        );
+      if (_lastGyroscopeTimestamp == null) {
+        _roll = accelerometerRoll;
+        _pitch = accelerometerPitch;
+      } else {
+        _roll = _fuseAngle(_roll, accelerometerRoll);
+        _pitch = _fuseAngle(_pitch, accelerometerPitch);
+      }
+      _emitStableReading(onSensorChanged);
+    }, onError: (Object error) => onError?.call(error));
 
-    _gyroscopeSubscription = _gyroscopeEvents.listen(
-      (event) {
-        _updateGyroscopeBias(event);
-        final previousTimestamp = _lastGyroscopeTimestamp;
-        _lastGyroscopeTimestamp = event.timestamp;
-        if (!_hasGravityReading || previousTimestamp == null) return;
+    _gyroscopeSubscription = _gyroscopeEvents.listen((event) {
+      _updateGyroscopeBias(event);
+      final previousTimestamp = _lastGyroscopeTimestamp;
+      _lastGyroscopeTimestamp = event.timestamp;
+      if (!_hasGravityReading || previousTimestamp == null) return;
 
-        final elapsedSeconds =
-            event.timestamp.difference(previousTimestamp).inMicroseconds /
-            Duration.microsecondsPerSecond;
-        if (elapsedSeconds <= 0 || elapsedSeconds > 0.1) return;
+      final elapsedSeconds =
+          event.timestamp.difference(previousTimestamp).inMicroseconds /
+          Duration.microsecondsPerSecond;
+      if (elapsedSeconds <= 0 || elapsedSeconds > 0.1) return;
 
-        _roll += _removeGyroNoise(event.z - _gyroBiasZ) *
-            elapsedSeconds *
-            _radiansToDegrees;
-        _pitch += _removeGyroNoise(event.x - _gyroBiasX) *
-            elapsedSeconds *
-            _radiansToDegrees;
-        _emitStableReading(onSensorChanged);
-      },
-      onError: (Object error) => onError?.call(error),
-    );
+      _roll +=
+          _removeGyroNoise(event.z - _gyroBiasZ) *
+          elapsedSeconds *
+          _radiansToDegrees;
+      _pitch +=
+          _removeGyroNoise(event.x - _gyroBiasX) *
+          elapsedSeconds *
+          _radiansToDegrees;
+      _emitStableReading(onSensorChanged);
+    }, onError: (Object error) => onError?.call(error));
   }
 
   double _fuseAngle(double gyroAngle, double accelerometerAngle) {

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../app_theme.dart';
 import '../data/sample_poses.dart';
 import '../models/pose_item.dart';
 import '../services/storage_service.dart';
@@ -64,10 +65,8 @@ class _PoseCatalogScreenState extends State<PoseCatalogScreen> {
         .toList();
 
     return Scaffold(
-      backgroundColor: const Color(0xFF101010),
+      backgroundColor: AppTheme.background,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF101010),
-        foregroundColor: Colors.white,
         title: const Text('Thư viện dáng chụp'),
         actions: [
           IconButton(
@@ -86,10 +85,10 @@ class _PoseCatalogScreenState extends State<PoseCatalogScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Padding(
-            padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 14),
             child: Text(
               'Chọn dáng để phủ phác thảo lên khung camera',
-              style: TextStyle(color: Colors.white70),
+              style: TextStyle(color: Colors.white60, fontSize: 13),
             ),
           ),
           SizedBox(
@@ -140,8 +139,8 @@ class _PoseCatalogScreenState extends State<PoseCatalogScreen> {
         label: Text(label),
         selected: isSelected,
         onSelected: (_) => setState(() => _selectedCategory = category),
-        selectedColor: Colors.yellowAccent,
-        backgroundColor: const Color(0xFF252525),
+        selectedColor: AppTheme.accent,
+        backgroundColor: AppTheme.surfaceHigh,
         labelStyle: TextStyle(
           color: isSelected ? Colors.black : Colors.white,
           fontWeight: FontWeight.w600,
@@ -162,8 +161,8 @@ class _PoseCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: const Color(0xFF202020),
-      borderRadius: BorderRadius.circular(16),
+      color: AppTheme.surface,
+      borderRadius: BorderRadius.circular(22),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: ValueKey('pose-card-${pose.id}'),

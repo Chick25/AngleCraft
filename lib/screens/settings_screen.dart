@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../app_theme.dart';
 import '../services/backlight_warning_service.dart';
 import '../services/pose_matching_service.dart';
 import '../services/storage_service.dart';
@@ -60,15 +61,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        title: const Text(
-          "Cài đặt ứng dụng",
-          style: TextStyle(color: Colors.white),
-        ),
-        iconTheme: const IconThemeData(color: Colors.white),
-      ),
+      backgroundColor: AppTheme.background,
+      appBar: AppBar(title: const Text("Cài đặt ứng dụng")),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [

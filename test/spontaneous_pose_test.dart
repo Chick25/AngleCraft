@@ -91,6 +91,61 @@ void main() {
     expect(advice.title, 'Đưa cả người vào khung');
     expect(advice.corrections, isEmpty);
   });
+
+  test('recognizes a seated pose with bent knees', () {
+    final pose = _pose({
+      PoseLandmarkType.leftShoulder: const (40, 40),
+      PoseLandmarkType.rightShoulder: const (60, 40),
+      PoseLandmarkType.leftHip: const (44, 100),
+      PoseLandmarkType.rightHip: const (56, 100),
+      PoseLandmarkType.leftKnee: const (70, 125),
+      PoseLandmarkType.rightKnee: const (30, 125),
+      PoseLandmarkType.leftAnkle: const (70, 170),
+      PoseLandmarkType.rightAnkle: const (30, 170),
+    });
+
+    final advice = SpontaneousPoseService.evaluate(pose);
+
+    expect(advice.title, 'Nhận diện dáng ngồi');
+    expect(advice.detail, contains('ngồi'));
+    expect(advice.category, SpontaneousPoseCategory.sitting);
+  });
+
+  test('does not classify an upright standing pose as sitting', () {
+    final pose = _pose({
+      PoseLandmarkType.leftShoulder: const (40, 40),
+      PoseLandmarkType.rightShoulder: const (60, 40),
+      PoseLandmarkType.leftHip: const (44, 100),
+      PoseLandmarkType.rightHip: const (56, 100),
+      PoseLandmarkType.leftKnee: const (44, 145),
+      PoseLandmarkType.rightKnee: const (56, 145),
+      PoseLandmarkType.leftAnkle: const (44, 185),
+      PoseLandmarkType.rightAnkle: const (56, 185),
+    });
+
+    final advice = SpontaneousPoseService.evaluate(pose);
+
+    expect(advice.category, SpontaneousPoseCategory.standing);
+    expect(advice.title, isNot('Nhận diện dáng ngồi'));
+  });
+
+  test('does not classify a bent standing lunge as sitting', () {
+    final pose = _pose({
+      PoseLandmarkType.leftShoulder: const (40, 40),
+      PoseLandmarkType.rightShoulder: const (60, 40),
+      PoseLandmarkType.leftHip: const (44, 100),
+      PoseLandmarkType.rightHip: const (56, 100),
+      PoseLandmarkType.leftKnee: const (30, 145),
+      PoseLandmarkType.rightKnee: const (70, 145),
+      PoseLandmarkType.leftAnkle: const (25, 185),
+      PoseLandmarkType.rightAnkle: const (75, 185),
+    });
+
+    final advice = SpontaneousPoseService.evaluate(pose);
+
+    expect(advice.category, SpontaneousPoseCategory.standing);
+    expect(advice.title, isNot('Nhận diện dáng ngồi'));
+  });
 }
 
 Pose _pose(Map<PoseLandmarkType, (double, double)> points) {
