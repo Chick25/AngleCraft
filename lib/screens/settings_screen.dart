@@ -21,6 +21,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   LevelDisplayMode _levelMode = LevelDisplayMode.compact;
   BacklightSensitivity _backlightSensitivity = BacklightSensitivity.balanced;
   bool _backlightWarningEnabled = false;
+  bool _showCaptureNotifications = true;
 
   bool get _supportsBacklightWarning =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -45,6 +46,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     _backlightWarningEnabled =
         StorageService.getSetting<bool>('backlightWarningEnabled') ?? false;
+    _showCaptureNotifications =
+        StorageService.getSetting<bool>('showCaptureNotifications') ?? true;
   }
 
   Future<void> _saveSetting(String key, Object value) async {
@@ -78,7 +81,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: TextStyle(color: Colors.white),
             ),
             subtitle: const Text(
-              'Ngưỡng điểm: Dễ 75 · Trung bình 85 · Khó 92',
+              'Ngưỡng điểm: Thấp 75 · Trung bình 85 · Cao 92',
               style: TextStyle(color: Colors.white60),
             ),
             trailing: DropdownButton<PoseMatchDifficulty>(
@@ -99,6 +102,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _saveSetting('poseDifficulty', value.name);
               },
             ),
+          ),
+          const Divider(color: Colors.white24),
+          const Text(
+            'Thông báo',
+            style: TextStyle(color: Colors.yellowAccent, fontSize: 16),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text(
+              'Thông báo sau khi chụp',
+              style: TextStyle(color: Colors.white),
+            ),
+            subtitle: const Text(
+              'Tắt để chụp liên tục mà không che khung hình.',
+              style: TextStyle(color: Colors.white60),
+            ),
+            value: _showCaptureNotifications,
+            activeTrackColor: Colors.yellowAccent,
+            onChanged: (value) {
+              setState(() => _showCaptureNotifications = value);
+              _saveSetting('showCaptureNotifications', value);
+            },
           ),
           const Divider(color: Colors.white24),
           const Text(

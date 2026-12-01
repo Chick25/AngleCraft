@@ -19,7 +19,9 @@ class CameraService {
   List<CameraDescription>? cameras;
 
   // Khởi tạo camera
-  Future<void> initializeCamera() async {
+  Future<void> initializeCamera({
+    CameraLensDirection lensDirection = CameraLensDirection.back,
+  }) async {
     final available = await availableCameras();
     cameras = available;
     if (available.isEmpty) {
@@ -27,12 +29,12 @@ class CameraService {
     }
 
     final camera = available.firstWhere(
-      (camera) => camera.lensDirection == CameraLensDirection.back,
+      (camera) => camera.lensDirection == lensDirection,
       orElse: () => available.first,
     );
     final cameraController = CameraController(
       camera,
-      ResolutionPreset.medium,
+      ResolutionPreset.high,
       enableAudio: false,
       imageFormatGroup:
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android
@@ -91,5 +93,13 @@ class CameraService {
     final activeController = controller;
     controller = null;
     await activeController?.dispose();
+  }
+
+  Future<void> setFlashMode(FlashMode mode) async {
+    final activeController = controller;
+    if (activeController == null || !activeController.value.isInitialized) {
+      throw StateError('Camera chưa sẵn sàng.');
+    }
+    await activeController.setFlashMode(mode);
   }
 }

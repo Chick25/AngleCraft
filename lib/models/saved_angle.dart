@@ -42,6 +42,12 @@ class SavedAngle {
   final GhostTransform ghostTransform;
   final double? targetTiltDegrees;
   final bool isFavorite;
+  final double zoomLevel;
+  final double exposureOffset;
+  final String cameraAspect;
+  final String flashMode;
+  final int timerSeconds;
+  final String lensDirection;
 
   const SavedAngle({
     required this.id,
@@ -57,6 +63,12 @@ class SavedAngle {
     this.ghostTransform = const GhostTransform(),
     this.targetTiltDegrees,
     this.isFavorite = false,
+    this.zoomLevel = 1,
+    this.exposureOffset = 0,
+    this.cameraAspect = '4:3',
+    this.flashMode = 'off',
+    this.timerSeconds = 0,
+    this.lensDirection = 'back',
   });
 
   SavedAngle copyWith({
@@ -65,6 +77,12 @@ class SavedAngle {
     String? photoPath,
     String? ghostImagePath,
     double? targetTiltDegrees,
+    double? zoomLevel,
+    double? exposureOffset,
+    String? cameraAspect,
+    String? flashMode,
+    int? timerSeconds,
+    String? lensDirection,
   }) {
     return SavedAngle(
       id: id,
@@ -80,6 +98,12 @@ class SavedAngle {
       ghostTransform: ghostTransform,
       targetTiltDegrees: targetTiltDegrees ?? this.targetTiltDegrees,
       isFavorite: isFavorite ?? this.isFavorite,
+      zoomLevel: zoomLevel ?? this.zoomLevel,
+      exposureOffset: exposureOffset ?? this.exposureOffset,
+      cameraAspect: cameraAspect ?? this.cameraAspect,
+      flashMode: flashMode ?? this.flashMode,
+      timerSeconds: timerSeconds ?? this.timerSeconds,
+      lensDirection: lensDirection ?? this.lensDirection,
     );
   }
 
@@ -97,6 +121,12 @@ class SavedAngle {
     'ghostTransform': ghostTransform.toMap(),
     'targetTiltDegrees': targetTiltDegrees,
     'isFavorite': isFavorite,
+    'zoomLevel': zoomLevel,
+    'exposureOffset': exposureOffset,
+    'cameraAspect': cameraAspect,
+    'flashMode': flashMode,
+    'timerSeconds': timerSeconds,
+    'lensDirection': lensDirection,
   };
 
   factory SavedAngle.fromMap(Map<dynamic, dynamic> map) {
@@ -118,6 +148,12 @@ class SavedAngle {
       ),
       targetTiltDegrees: (map['targetTiltDegrees'] as num?)?.toDouble(),
       isFavorite: map['isFavorite'] as bool? ?? false,
+      zoomLevel: (map['zoomLevel'] as num?)?.toDouble() ?? 1,
+      exposureOffset: (map['exposureOffset'] as num?)?.toDouble() ?? 0,
+      cameraAspect: map['cameraAspect'] as String? ?? '4:3',
+      flashMode: map['flashMode'] as String? ?? 'off',
+      timerSeconds: map['timerSeconds'] as int? ?? 0,
+      lensDirection: map['lensDirection'] as String? ?? 'back',
     );
   }
 }

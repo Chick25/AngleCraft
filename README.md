@@ -23,12 +23,15 @@ Trên Android, AngleCraft có các công cụ hướng dẫn tùy chọn chạy 
 thiết bị:
 
 - **AI Pose Assist:** so khớp các khớp chính với một số dáng tích hợp hoặc ảnh
-  tham khảo; hiển thị điểm khớp và gợi ý hướng điều chỉnh.
+  tham khảo; hiển thị skeleton các khớp chính của người đang được nhận diện
+  cùng mũi tên chỉ hướng điều chỉnh.
 - **Gợi ý chụp ngẫu hứng:** đưa ra từng gợi ý điều chỉnh dáng mà không cần chọn
   trước một dáng mẫu.
 - **AI Grid Guidance:** nhận diện người để gợi ý vị trí chủ thể trên lưới.
 - **Backlight Warning:** cảnh báo khi chủ thể có thể bị tối do ngược sáng.
 
+ML Kit Pose Detection hiện chỉ phân tích người nổi bật nhất trong mỗi khung
+hình; nhận diện nhiều người cùng lúc cần một bộ nhận diện khác.
 Các kết quả nhận diện là gợi ý hình học, không đảm bảo tư thế giống hệt ảnh mẫu
 hay thay thế đánh giá của người chụp. Những kiểu dáng khác trong thư viện là
 hướng dẫn thủ công.
@@ -37,6 +40,8 @@ hướng dẫn thủ công.
 
 - Chụp ảnh với giao diện hướng dẫn tạm ẩn để ảnh lưu không chứa lưới hay lớp
   phủ.
+- Chọn khung xem trước 4:3, 1:1 hoặc 16:9; ảnh chụp vẫn giữ tỷ lệ gốc của
+  camera.
 - Xem ảnh trong thư viện của ứng dụng, phóng to, chia sẻ hoặc xóa bản sao cục
   bộ.
 - Lưu ảnh tham khảo cùng lưới, lớp phủ, vị trí/kích thước lớp phủ và góc camera

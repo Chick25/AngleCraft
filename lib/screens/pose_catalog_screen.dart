@@ -87,7 +87,8 @@ class _PoseCatalogScreenState extends State<PoseCatalogScreen> {
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 14),
             child: Text(
-              'Chọn dáng để phủ phác thảo lên khung camera',
+              'Chọn dáng để phủ phác thảo lên camera. Quay lại màn hình chụp, '
+              'nhấn nút căn dáng AI để so khớp người trong khung với mẫu.',
               style: TextStyle(color: Colors.white60, fontSize: 13),
             ),
           ),

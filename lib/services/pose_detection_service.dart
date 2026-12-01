@@ -4,12 +4,14 @@ import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
 
 class DetectedPoseFrame {
   final Pose? pose;
+  final List<Pose> poses;
   final Size imageSize;
   final InputImageRotation rotation;
   final CameraLensDirection lensDirection;
 
   const DetectedPoseFrame({
     required this.pose,
+    this.poses = const [],
     required this.imageSize,
     required this.rotation,
     required this.lensDirection,
@@ -104,10 +106,29 @@ class PoseDetectionService {
     final poses = await detector.processImage(inputImage);
 
     return DetectedPoseFrame(
-      pose: poses.isEmpty ? null : poses.first,
+      pose: poses.isEmpty ? null : _largestPose(poses),
+      poses: poses,
       imageSize: Size(image.width.toDouble(), image.height.toDouble()),
       rotation: rotation,
       lensDirection: camera.lensDirection,
+    );
+  }
+
+  static Pose _largestPose(List<Pose> poses) {
+    double area(Pose pose) {
+      final xs = pose.landmarks.values.map((p) => p.x);
+      final ys = pose.landmarks.values.map((p) => p.y);
+      if (xs.isEmpty || ys.isEmpty) return 0;
+      final minX = xs.reduce((a, b) => a < b ? a : b);
+      final maxX = xs.reduce((a, b) => a > b ? a : b);
+      final minY = ys.reduce((a, b) => a < b ? a : b);
+      final maxY = ys.reduce((a, b) => a > b ? a : b);
+      return (maxX - minX).abs() * (maxY - minY).abs();
+    }
+
+    return poses.reduce(
+      (largest, candidate) =>
+          area(candidate) > area(largest) ? candidate : largest,
     );
   }
 

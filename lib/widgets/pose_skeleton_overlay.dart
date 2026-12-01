@@ -74,6 +74,20 @@ class _PoseSkeletonPainter extends CustomPainter {
     (PoseLandmarkType.rightHip, PoseLandmarkType.rightKnee),
     (PoseLandmarkType.rightKnee, PoseLandmarkType.rightAnkle),
   ];
+  static const _bodyJoints = <PoseLandmarkType>{
+    PoseLandmarkType.leftShoulder,
+    PoseLandmarkType.rightShoulder,
+    PoseLandmarkType.leftElbow,
+    PoseLandmarkType.rightElbow,
+    PoseLandmarkType.leftWrist,
+    PoseLandmarkType.rightWrist,
+    PoseLandmarkType.leftHip,
+    PoseLandmarkType.rightHip,
+    PoseLandmarkType.leftKnee,
+    PoseLandmarkType.rightKnee,
+    PoseLandmarkType.leftAnkle,
+    PoseLandmarkType.rightAnkle,
+  };
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -104,13 +118,14 @@ class _PoseSkeletonPainter extends CustomPainter {
         );
       }
 
-      for (final entry in pose.landmarks.entries) {
-        final landmark = entry.value;
+      for (final type in _bodyJoints) {
+        final landmark = pose.landmarks[type];
+        if (landmark == null) continue;
         if (landmark.likelihood < 0.35) continue;
         canvas.drawCircle(
           _translate(Offset(landmark.x, landmark.y), size),
           size.shortestSide * 0.012,
-          Paint()..color = _jointColor(entry.key, correctionsByJoint),
+          Paint()..color = _jointColor(type, correctionsByJoint),
         );
       }
     }

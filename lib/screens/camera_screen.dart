@@ -13,6 +13,7 @@ import '../widgets/ghost_overlay.dart';
 import '../widgets/grid_alignment_guide.dart';
 import '../widgets/level_indicator.dart';
 import '../widgets/pose_skeleton_overlay.dart';
+import '../widgets/save_angle_name_dialog.dart';
 import 'angle_vault_screen.dart';
 import 'gallery_screen.dart';
 import 'pose_catalog_screen.dart';
@@ -38,13 +39,17 @@ class CameraScreen extends StatefulWidget {
 
 class _CameraScreenState extends State<CameraScreen>
     with WidgetsBindingObserver {
-  static const _poseFrameInterval = Duration(milliseconds: 180);
-  static const _spontaneousPoseFrameInterval = Duration(milliseconds: 800);
-  static const _backlightOnlyFrameInterval = Duration(milliseconds: 1000);
+  static const _poseFrameInterval = Duration(milliseconds: 360);
+  static const _spontaneousPoseFrameInterval = Duration(milliseconds: 1000);
+  static const _backlightOnlyFrameInterval = Duration(milliseconds: 1400);
 
   final CameraService _cameraService = CameraService();
   final PoseDetectionService _poseDetectionService = PoseDetectionService();
   final SensorService _sensorService = SensorService();
+  FlashMode _flashMode = FlashMode.off;
+  String _photoAspect = '4:3';
+  int _timerSeconds = 0;
+  int _timerRemaining = 0;
   final ValueNotifier<({double roll, double pitch})?> _levelReading =
       ValueNotifier(null);
   String? _sensorError;
@@ -89,6 +94,8 @@ class _CameraScreenState extends State<CameraScreen>
   Timer? _focusIndicatorTimer;
   Timer? _poseSuccessTimer;
   Timer? _backlightWarningTimer;
+  Timer? _captureNotificationTimer;
+  OverlayEntry? _captureNotificationEntry;
   double _pinchStartZoom = 1;
   bool _isCameraPinchZoomEnabled = false;
   bool _isZoomControlVisible = false;
@@ -101,7 +108,9 @@ class _CameraScreenState extends State<CameraScreen>
   bool _isPoseFrameProcessing = false;
   int _poseMatchStreak = 0;
   DetectedPoseFrame? _detectedPoseFrame;
+  int _detectedPoseCount = 0;
   PoseMatchResult? _poseMatchResult;
+  String? _poseAssistError;
   SpontaneousPoseAdvice? _spontaneousPoseAdvice;
   SpontaneousPoseCategory _spontaneousPoseCategory =
       SpontaneousPoseCategory.unknown;
@@ -115,17 +124,27 @@ class _CameraScreenState extends State<CameraScreen>
   DateTime? _backlightLastShownAt;
   BacklightSensitivity _backlightSensitivity = BacklightSensitivity.balanced;
   BacklightWarningResult? _backlightWarning;
+  bool _showCaptureNotifications = true;
 
   bool get _hasActivePoseGuides =>
       _isPoseAssistEnabled ||
       _isSpontaneousPoseAssistEnabled ||
       _isGridCompositionAssistEnabled;
 
+  PoseItem? get _selectedTargetPose =>
+      _selectedCatalogPose ?? _selectedUploadedPose;
+
   bool get _shouldAnalyzeCameraFrames =>
       _hasActivePoseGuides ||
       (_backlightWarningEnabled &&
           !kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android);
+
+  double get _selectedPhotoAspectRatio => switch (_photoAspect) {
+    '1:1' => 1,
+    '16:9' => 16 / 9,
+    _ => 4 / 3,
+  };
 
   @override
   void initState() {
@@ -170,6 +189,30 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  static Offset _mapPreviewPointToSensor(
+    Offset point, {
+    required double viewportAspectRatio,
+    required double sensorAspectRatio,
+  }) {
+    if (viewportAspectRatio > sensorAspectRatio) {
+      final visibleHeight = sensorAspectRatio / viewportAspectRatio;
+      return Offset(
+        point.dx,
+        ((point.dy - (1 - visibleHeight) / 2) / visibleHeight)
+            .clamp(0.0, 1.0)
+            .toDouble(),
+      );
+    }
+
+    final visibleWidth = viewportAspectRatio / sensorAspectRatio;
+    return Offset(
+      ((point.dx - (1 - visibleWidth) / 2) / visibleWidth)
+          .clamp(0.0, 1.0)
+          .toDouble(),
+      point.dy,
+    );
+  }
+
   Future<void> _loadCameraSettings() async {
     try {
       final difficultyName = StorageService.getSetting<String>(
@@ -193,14 +236,18 @@ class _CameraScreenState extends State<CameraScreen>
       );
       final warningEnabled =
           StorageService.getSetting<bool>('backlightWarningEnabled') ?? false;
+      final showCaptureNotifications =
+          StorageService.getSetting<bool>('showCaptureNotifications') ?? true;
       if (!mounted) return;
       setState(() {
         _poseDifficulty = difficulty;
         _levelDisplayMode = levelMode;
         _backlightSensitivity = sensitivity;
         _backlightWarningEnabled = warningEnabled;
+        _showCaptureNotifications = showCaptureNotifications;
         _poseMatchStreak = 0;
       });
+      if (!showCaptureNotifications) _dismissCaptureNotification();
       await _syncCameraAnalysisStream();
     } catch (error) {
       if (!mounted) return;
@@ -297,6 +344,7 @@ class _CameraScreenState extends State<CameraScreen>
     _focusIndicatorTimer?.cancel();
     _poseSuccessTimer?.cancel();
     _backlightWarningTimer?.cancel();
+    _dismissCaptureNotification();
     unawaited(_releaseCameraResources());
     _sensorService.stopListening();
     _levelReading.dispose();
@@ -369,6 +417,60 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  String get _flashLabel => switch (_flashMode) {
+    FlashMode.off => 'Tắt',
+    FlashMode.auto => 'Tự động',
+    FlashMode.always => 'Luôn bật khi chụp',
+    FlashMode.torch => 'Đèn pin liên tục',
+  };
+
+  IconData get _flashIcon => switch (_flashMode) {
+    FlashMode.off => Icons.flash_off,
+    FlashMode.auto => Icons.flash_auto,
+    FlashMode.always => Icons.flash_on,
+    FlashMode.torch => Icons.light_mode,
+  };
+
+  Widget _cameraSetupButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onPressed,
+  }) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: Icon(icon, size: 18),
+      label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size.fromHeight(44),
+        foregroundColor: Colors.white,
+        side: const BorderSide(color: Color(0xFF343943)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    );
+  }
+
+  Future<void> _cycleFlash(StateSetter setSheetState) async {
+    final modes = <FlashMode>[
+      FlashMode.off,
+      FlashMode.auto,
+      FlashMode.always,
+      FlashMode.torch,
+    ];
+    final nextIndex = (modes.indexOf(_flashMode) + 1) % modes.length;
+    final nextMode = modes[nextIndex];
+    try {
+      await _cameraService.setFlashMode(nextMode);
+      if (!mounted) return;
+      setState(() => _flashMode = nextMode);
+      setSheetState(() {});
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể đổi đèn flash: $error')),
+      );
+    }
+  }
+
   Future<void> _showGridSettings() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -381,6 +483,87 @@ class _CameraScreenState extends State<CameraScreen>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                const Text(
+                  'Thiết lập Shot',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _cameraSetupButton(
+                        icon: _flashIcon,
+                        label: _flashLabel,
+                        onPressed: () => _cycleFlash(setSheetState),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Tỷ lệ khung hình',
+                  style: TextStyle(color: Colors.white70),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: ['4:3', '1:1', '16:9'].map((aspect) {
+                    final selected = _photoAspect == aspect;
+                    return Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(aspect),
+                          selected: selected,
+                          showCheckmark: false,
+                          selectedColor: AppTheme.accent,
+                          labelStyle: TextStyle(
+                            color: selected ? Colors.black : Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          onSelected: (_) {
+                            setState(() => _photoAspect = aspect);
+                            setSheetState(() {});
+                          },
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Đếm ngược',
+                  style: TextStyle(color: Colors.white70),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [0, 3, 10].map((seconds) {
+                    final selected = _timerSeconds == seconds;
+                    return Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(seconds == 0 ? 'Tắt' : '${seconds}s'),
+                          selected: selected,
+                          showCheckmark: false,
+                          selectedColor: AppTheme.accent,
+                          labelStyle: TextStyle(
+                            color: selected ? Colors.black : Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          onSelected: (_) {
+                            setState(() => _timerSeconds = seconds);
+                            setSheetState(() {});
+                          },
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 18),
                 const Text(
                   'Độ mờ lớp phủ',
                   style: TextStyle(
@@ -612,6 +795,13 @@ class _CameraScreenState extends State<CameraScreen>
           ? null
           : PoseMatchingService.evaluate(null, pose);
     });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Đã chọn mẫu “${pose.title}”. Nhấn nút căn dáng AI để bắt đầu so khớp.',
+        ),
+      ),
+    );
   }
 
   Future<void> _openAngleVault() async {
@@ -653,11 +843,58 @@ class _CameraScreenState extends State<CameraScreen>
       _poseMatchResult = pose == null
           ? null
           : PoseMatchingService.evaluate(null, pose);
+      _photoAspect = angle.cameraAspect;
+      _flashMode = FlashMode.values.firstWhere(
+        (mode) => mode.name == angle.flashMode,
+        orElse: () => FlashMode.off,
+      );
+      _timerSeconds = angle.timerSeconds;
+      _zoomLevel = angle.zoomLevel;
+      _exposureOffset = angle.exposureOffset;
     });
+    unawaited(_applyLoadedCameraRecipe());
+  }
+
+  Future<void> _applyLoadedCameraRecipe() async {
+    final controller = _cameraService.controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    try {
+      await controller.setZoomLevel(
+        _zoomLevel.clamp(_minZoomLevel, _maxZoomLevel).toDouble(),
+      );
+      await controller.setExposureOffset(
+        _exposureOffset
+            .clamp(_minExposureOffset, _maxExposureOffset)
+            .toDouble(),
+      );
+      try {
+        await controller.setFlashMode(_flashMode);
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Không thể áp dụng chế độ flash đã lưu: $error'),
+            ),
+          );
+        }
+      }
+      if (mounted) setState(() => _appliedZoomLevel = _zoomLevel);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Một số thiết lập góc chụp không áp dụng được: $error',
+            ),
+          ),
+        );
+      }
+    }
   }
 
   SavedAngle _newAngleSnapshot() {
     final now = DateTime.now();
+    final lens = _cameraService.controller?.description.lensDirection;
     return SavedAngle(
       id: now.microsecondsSinceEpoch.toString(),
       name: 'Góc chụp',
@@ -671,47 +908,26 @@ class _CameraScreenState extends State<CameraScreen>
       ghostOpacity: _ghostOpacity,
       ghostTransform: _ghostTransform.value,
       targetTiltDegrees: _targetTiltDegrees ?? _levelReading.value?.roll ?? 0,
+      zoomLevel: _zoomLevel,
+      exposureOffset: _exposureOffset,
+      cameraAspect: _photoAspect,
+      flashMode: _flashMode.name,
+      timerSeconds: _timerSeconds,
+      lensDirection: lens?.name ?? 'back',
     );
   }
 
   Future<void> _saveCapturedAngle(String photoPath, SavedAngle snapshot) async {
-    final nameController = TextEditingController(
-      text: 'Góc chụp ${snapshot.createdAt.day}/${snapshot.createdAt.month}',
-    );
+    if (!mounted) return;
     final name = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Lưu vào Angle Vault'),
-        content: TextField(
-          controller: nameController,
-          autofocus: true,
-          maxLength: 40,
-          decoration: const InputDecoration(
-            labelText: 'Tên góc chụp',
-            hintText: 'Ví dụ: Hoàng hôn bên biển',
-          ),
-          onSubmitted: (value) => Navigator.pop(context, value.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Hủy'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, nameController.text.trim()),
-            child: const Text('Lưu'),
-          ),
-        ],
+      barrierDismissible: true,
+      builder: (_) => SaveAngleNameDialog(
+        initialName:
+            'Góc chụp ${snapshot.createdAt.day}/${snapshot.createdAt.month}',
       ),
     );
-    nameController.dispose();
     if (!mounted || name == null) return;
-    if (name.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Vui lòng nhập tên góc chụp.')),
-      );
-      return;
-    }
 
     try {
       await StorageService.saveAngle(
@@ -719,7 +935,10 @@ class _CameraScreenState extends State<CameraScreen>
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Đã lưu góc chụp vào Angle Vault.')),
+        const SnackBar(
+          content: Text('Đã lưu góc chụp vào Angle Vault.'),
+          duration: Duration(seconds: 4),
+        ),
       );
     } catch (error) {
       if (!mounted) return;
@@ -729,8 +948,132 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  void _showCaptureNotification(
+    String message, {
+    required String photoPath,
+    required SavedAngle snapshot,
+  }) {
+    _dismissCaptureNotification();
+    final entry = OverlayEntry(
+      builder: (overlayContext) => Positioned.fill(
+        child: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Material(
+                  color: const Color(0xF0222222),
+                  elevation: 16,
+                  borderRadius: BorderRadius.circular(18),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: Colors.white24),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.check_circle_outline,
+                              color: Colors.greenAccent,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'Đã chụp ảnh',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 16,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Đóng thông báo',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: _dismissCaptureNotification,
+                              icon: const Icon(
+                                Icons.close,
+                                color: Colors.white70,
+                                size: 20,
+                              ),
+                            ),
+                          ],
+                        ),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            message,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: FilledButton.icon(
+                            onPressed: () {
+                              _dismissCaptureNotification();
+                              unawaited(
+                                _saveCapturedAngle(photoPath, snapshot),
+                              );
+                            },
+                            icon: const Icon(Icons.bookmark_add_outlined),
+                            label: const Text('Lưu góc'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _captureNotificationEntry = entry;
+    Overlay.of(context).insert(entry);
+    _captureNotificationTimer = Timer(
+      const Duration(seconds: 4),
+      _dismissCaptureNotification,
+    );
+  }
+
+  void _dismissCaptureNotification() {
+    _captureNotificationTimer?.cancel();
+    _captureNotificationTimer = null;
+    final entry = _captureNotificationEntry;
+    _captureNotificationEntry = null;
+    if (entry == null) return;
+    entry.remove();
+    entry.dispose();
+  }
+
   Future<void> _capturePhoto() async {
     if (_isCaptureInProgress) return;
+    if (_timerSeconds > 0) {
+      setState(() {
+        _timerRemaining = _timerSeconds;
+        _isCaptureInProgress = true;
+      });
+      for (var seconds = _timerSeconds; seconds > 0; seconds--) {
+        if (!mounted) return;
+        setState(() => _timerRemaining = seconds);
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      if (!mounted) return;
+      setState(() => _timerRemaining = 0);
+    }
     final snapshot = _newAngleSnapshot();
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
@@ -739,10 +1082,16 @@ class _CameraScreenState extends State<CameraScreen>
     });
     String? capturedPath;
     String? galleryWarning;
+    String? flashWarning;
     Object? captureError;
     try {
       if (_shouldAnalyzeCameraFrames) await _pausePoseStreamForCapture();
       if (!mounted) return;
+      try {
+        await _cameraService.setFlashMode(_flashMode);
+      } catch (error) {
+        flashWarning = 'Không thể bật flash: $error';
+      }
       await WidgetsBinding.instance.endOfFrame;
       final temporaryPath = await _cameraService.capturePicture();
       if (temporaryPath == null) {
@@ -780,21 +1129,24 @@ class _CameraScreenState extends State<CameraScreen>
       return;
     }
 
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          galleryWarning == null
-              ? 'Đã lưu ảnh vào bộ sưu tập.'
-              : 'Ảnh đã lưu trong ứng dụng. $galleryWarning',
-        ),
-        duration: const Duration(seconds: 8),
-        action: SnackBarAction(
-          label: 'LƯU GÓC',
-          onPressed: () =>
-              unawaited(_saveCapturedAngle(capturedPath!, snapshot)),
-        ),
-      ),
-    );
+    final captureMessages = [
+      galleryWarning == null
+          ? 'Ảnh đã lưu vào bộ sưu tập.'
+          : 'Ảnh đã lưu trong ứng dụng. $galleryWarning',
+      ?flashWarning,
+    ];
+    if (_showCaptureNotifications) {
+      _showCaptureNotification(
+        captureMessages.join(' '),
+        photoPath: capturedPath,
+        snapshot: snapshot,
+      );
+    } else {
+      final warnings = [?galleryWarning, ?flashWarning];
+      if (warnings.isNotEmpty) {
+        messenger.showSnackBar(SnackBar(content: Text(warnings.join(' '))));
+      }
+    }
   }
 
   Future<void> _openGallery() async {
@@ -812,7 +1164,7 @@ class _CameraScreenState extends State<CameraScreen>
     }
 
     final messenger = ScaffoldMessenger.of(context);
-    final targetPose = _selectedCatalogPose ?? _selectedUploadedPose;
+    final targetPose = _selectedTargetPose;
     if (targetPose == null) {
       messenger.showSnackBar(
         SnackBar(
@@ -826,9 +1178,9 @@ class _CameraScreenState extends State<CameraScreen>
     }
     if (!PoseMatchingService.supports(targetPose)) {
       messenger.showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'AI hiện hỗ trợ dáng đứng, tay đặt bên hông và dáng tùy chỉnh.',
+            PoseMatchingService.evaluate(null, targetPose).feedback,
           ),
         ),
       );
@@ -853,6 +1205,7 @@ class _CameraScreenState extends State<CameraScreen>
 
     setState(() {
       _isPoseAssistEnabled = true;
+      _poseAssistError = null;
       _lastPoseFrameStartedAt = null;
       _poseMatchStreak = 0;
       _detectedPoseFrame = null;
@@ -864,6 +1217,7 @@ class _CameraScreenState extends State<CameraScreen>
       if (!mounted) return;
       setState(() {
         _isPoseAssistEnabled = false;
+        _poseAssistError = null;
       });
       if (!_shouldAnalyzeCameraFrames) {
         await _stopImageStream(controller);
@@ -1092,10 +1446,22 @@ class _CameraScreenState extends State<CameraScreen>
       (localPosition.dx / renderObject.size.width).clamp(0.0, 1.0).toDouble(),
       (localPosition.dy / renderObject.size.height).clamp(0.0, 1.0).toDouble(),
     );
+    final isLandscape = renderObject.size.width > renderObject.size.height;
+    final cameraAspectRatio = isLandscape
+        ? controller.value.aspectRatio
+        : 1 / controller.value.aspectRatio;
+    final viewportAspectRatio = isLandscape
+        ? _selectedPhotoAspectRatio
+        : 1 / _selectedPhotoAspectRatio;
+    final sensorPoint = _mapPreviewPointToSensor(
+      displayPoint,
+      viewportAspectRatio: viewportAspectRatio,
+      sensorAspectRatio: cameraAspectRatio,
+    );
     final cameraPoint =
         controller.description.lensDirection == CameraLensDirection.front
-        ? Offset(1 - displayPoint.dx, displayPoint.dy)
-        : displayPoint;
+        ? Offset(1 - sensorPoint.dx, sensorPoint.dy)
+        : sensorPoint;
     _focusIndicatorTimer?.cancel();
     setState(() {
       _focusPoint = displayPoint;
@@ -1383,6 +1749,7 @@ class _CameraScreenState extends State<CameraScreen>
     if (mounted) {
       setState(() {
         _isPoseAssistEnabled = false;
+        _poseAssistError = null;
         _poseMatchStreak = 0;
         _poseMatchResult = null;
         if (!_isGridCompositionAssistEnabled &&
@@ -1405,6 +1772,7 @@ class _CameraScreenState extends State<CameraScreen>
         _isPoseAssistEnabled = false;
         _isSpontaneousPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
+        _poseAssistError = null;
         _lastPoseFrameStartedAt = null;
         _poseMatchStreak = 0;
         _detectedPoseFrame = null;
@@ -1521,6 +1889,8 @@ class _CameraScreenState extends State<CameraScreen>
         _updateBacklightWarning(backlightWarning);
       }
 
+      if (_poseAssistError != null) return;
+
       if (!_isPoseAssistEnabled &&
           !_isSpontaneousPoseAssistEnabled &&
           !_isGridCompositionAssistEnabled) {
@@ -1584,6 +1954,7 @@ class _CameraScreenState extends State<CameraScreen>
       }
       setState(() {
         _detectedPoseFrame = frame;
+        _detectedPoseCount = frame.poses.length;
         _poseMatchResult = result;
         _poseMatchStreak = nextPoseMatchStreak;
         _gridCompositionAdvice = compositionAdvice;
@@ -1595,10 +1966,14 @@ class _CameraScreenState extends State<CameraScreen>
     } catch (error) {
       if (!mounted || !_shouldAnalyzeCameraFrames) return;
       final messenger = ScaffoldMessenger.of(context);
+      final poseAssistWasEnabled = _isPoseAssistEnabled;
       setState(() {
-        _isPoseAssistEnabled = false;
+        _isPoseAssistEnabled = poseAssistWasEnabled;
         _isSpontaneousPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
+        _poseAssistError = poseAssistWasEnabled
+            ? 'Lỗi phân tích chủ thể: $error'
+            : null;
         _lastPoseFrameStartedAt = null;
         _poseMatchStreak = 0;
         _detectedPoseFrame = null;
@@ -1694,17 +2069,20 @@ class _CameraScreenState extends State<CameraScreen>
     final isMatched = _poseMatchStreak >= 3;
     final color = isMatched ? Colors.greenAccent : Colors.yellowAccent;
     final result = _poseMatchResult;
+    final selectedPose = _selectedTargetPose;
     final message =
-        result?.feedback ??
-        (_detectedPoseFrame == null
-            ? 'Đang tìm người trong khung hình...'
-            : 'Đang phân tích tư thế...');
+        _poseAssistError ??
+        (_detectedPoseCount > 1
+            ? 'Nhóm $_detectedPoseCount người · đang căn người chính'
+            : result?.feedback ??
+                  (_detectedPoseFrame == null
+                      ? 'Đang tìm người để so khớp với mẫu.'
+                      : 'Đang phân tích tư thế...'));
 
-    final corrections = result?.corrections ?? const <JointCorrection>[];
     return Container(
       key: const ValueKey('poseAssistStatus'),
-      margin: const EdgeInsets.symmetric(horizontal: 24),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      constraints: const BoxConstraints(maxWidth: 340),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.72),
         borderRadius: BorderRadius.circular(16),
@@ -1715,8 +2093,9 @@ class _CameraScreenState extends State<CameraScreen>
           Icon(
             isMatched ? Icons.check_circle : Icons.accessibility_new,
             color: color,
+            size: 19,
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1727,40 +2106,34 @@ class _CameraScreenState extends State<CameraScreen>
                       ? 'KHỚP TỐT · SẴN SÀNG CHỤP'
                       : isMatched
                       ? 'ĐÃ KHỚP · SẴN SÀNG CHỤP'
-                      : 'ĐANG CĂN DÁNG',
+                      : 'CĂN DÁNG · ${selectedPose?.title ?? 'MẪU ĐÃ CHỌN'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: color,
                     fontWeight: FontWeight.bold,
                     letterSpacing: 0.5,
+                    fontSize: 12,
                   ),
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 2),
                 Text(
                   message,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontSize: 11),
                 ),
                 if (result != null && result.isSupported) ...[
-                  const SizedBox(height: 7),
+                  const SizedBox(height: 4),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(4),
                     child: LinearProgressIndicator(
                       value: result.score / 100,
-                      minHeight: 5,
+                      minHeight: 3,
                       backgroundColor: Colors.white24,
                       valueColor: AlwaysStoppedAnimation(color),
                     ),
                   ),
-                  const SizedBox(height: 3),
-                  for (final correction in corrections.take(2))
-                    Text(
-                      '${correction.label}: làm theo mũi tên',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 11,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
                 ],
               ],
             ),
@@ -1894,9 +2267,12 @@ class _CameraScreenState extends State<CameraScreen>
       builder: (context, constraints) {
         final isLandscape = constraints.maxWidth > constraints.maxHeight;
         final cameraAspectRatio = controller.value.aspectRatio;
-        final frameAspectRatio = isLandscape
+        final sensorFrameAspectRatio = isLandscape
             ? cameraAspectRatio
             : 1 / cameraAspectRatio;
+        final frameAspectRatio = isLandscape
+            ? _selectedPhotoAspectRatio
+            : 1 / _selectedPhotoAspectRatio;
 
         final hasGhostOverlay =
             _selectedPosePath != null || _selectedCatalogPose != null;
@@ -1918,7 +2294,18 @@ class _CameraScreenState extends State<CameraScreen>
                   return Stack(
                     fit: StackFit.expand,
                     children: [
-                      CameraPreview(controller),
+                      ClipRect(
+                        child: FittedBox(
+                          fit: BoxFit.cover,
+                          child: SizedBox(
+                            width: previewConstraints.maxWidth,
+                            height:
+                                previewConstraints.maxWidth /
+                                sensorFrameAspectRatio,
+                            child: CameraPreview(controller),
+                          ),
+                        ),
+                      ),
                       if (!_isCapturing) ...[
                         SmartGridWidget(
                           showGrid: _isGridVisible,
@@ -1978,6 +2365,7 @@ class _CameraScreenState extends State<CameraScreen>
                               corrections:
                                   _poseMatchResult?.corrections ??
                                   const <JointCorrection>[],
+                              showSkeleton: true,
                             ),
                           ),
                         if (_isSpontaneousPoseAssistEnabled &&
@@ -2031,6 +2419,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   @override
   Widget build(BuildContext context) {
+    final safeAreaInsets = MediaQuery.paddingOf(context);
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
@@ -2039,13 +2428,38 @@ class _CameraScreenState extends State<CameraScreen>
           Positioned.fill(child: _buildCameraFrame()),
           if (!_isCapturing && _isSpontaneousPoseAssistEnabled)
             Positioned(
-              top: MediaQuery.paddingOf(context).top + 112,
+              top: safeAreaInsets.top + 112,
               left: 16,
               right: 16,
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 340),
                   child: _buildSpontaneousPoseStatus(),
+                ),
+              ),
+            ),
+          if (_timerRemaining > 0)
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 150,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Container(
+                  width: 72,
+                  height: 72,
+                  alignment: Alignment.center,
+                  decoration: const BoxDecoration(
+                    color: Color(0xCC101318),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Text(
+                    '$_timerRemaining',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 36,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -2087,8 +2501,10 @@ class _CameraScreenState extends State<CameraScreen>
                                     children: [
                                       IconButton(
                                         tooltip: _isPoseAssistEnabled
-                                            ? 'Tắt hướng dẫn dáng bằng AI'
-                                            : 'Bật hướng dẫn dáng bằng AI',
+                                            ? 'Tắt căn dáng AI'
+                                            : _selectedTargetPose == null
+                                            ? 'Chọn mẫu trước khi căn dáng AI'
+                                            : 'Căn dáng AI theo “${_selectedTargetPose!.title}”',
                                         icon: Icon(
                                           Icons.center_focus_strong,
                                           color: _isPoseAssistEnabled
@@ -2365,7 +2781,7 @@ class _CameraScreenState extends State<CameraScreen>
                     ),
 
                   if (!_isCapturing && _isPoseAssistEnabled)
-                    _buildPoseAssistStatus(),
+                    Offstage(child: _buildPoseAssistStatus()),
 
                   if (!_isCapturing) _buildBacklightWarning(),
 
@@ -2461,6 +2877,20 @@ class _CameraScreenState extends State<CameraScreen>
               ),
             ),
           ),
+          if (!_isCapturing && _isPoseAssistEnabled)
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: safeAreaInsets.bottom + 188,
+              child: IgnorePointer(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 340),
+                    child: _buildPoseAssistStatus(),
+                  ),
+                ),
+              ),
+            ),
           if (!_isCapturing)
             Positioned(
               left: 0,

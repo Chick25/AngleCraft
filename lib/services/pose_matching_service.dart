@@ -6,9 +6,9 @@ import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
 import '../models/pose_item.dart';
 
 enum PoseMatchDifficulty {
-  easy(75, 'Dễ'),
+  easy(75, 'Thấp'),
   medium(85, 'Trung bình'),
-  hard(92, 'Khó');
+  hard(92, 'Cao');
 
   final int threshold;
   final String label;
@@ -96,7 +96,115 @@ class PoseMatchingService {
   static bool supports(PoseItem pose) =>
       pose.isCustom ||
       pose.style == PoseStyle.standing ||
-      pose.style == PoseStyle.handOnHip;
+      pose.style == PoseStyle.handOnHip ||
+      pose.style == PoseStyle.sitting ||
+      pose.style == PoseStyle.walking ||
+      pose.style == PoseStyle.travel;
+
+  static Map<String, Offset>? _builtInLandmarks(PoseItem pose) {
+    if (pose.style == PoseStyle.couple ||
+        pose.style == PoseStyle.family ||
+        pose.style == PoseStyle.group) {
+      return null;
+    }
+
+    final isSitting = pose.style == PoseStyle.sitting;
+    final isLeaning = pose.poseVariant == PoseVariant.sittingLean;
+    final isWalking =
+        pose.style == PoseStyle.walking ||
+        pose.style == PoseStyle.travel ||
+        pose.poseVariant == PoseVariant.walking ||
+        pose.poseVariant == PoseVariant.backpack ||
+        pose.poseVariant == PoseVariant.lookout;
+    final isCrossedArms = pose.poseVariant == PoseVariant.crossedArms;
+    final isLookout = pose.poseVariant == PoseVariant.lookout;
+    final hasHandOnHip =
+        pose.style == PoseStyle.handOnHip ||
+        pose.style == PoseStyle.travel ||
+        pose.poseVariant == PoseVariant.confident ||
+        pose.poseVariant == PoseVariant.elegant;
+
+    final leftElbow = isSitting
+        ? Offset(isLeaning ? -13 : -15, isLeaning ? 40 : 39)
+        : isCrossedArms
+        ? const Offset(-12, 43)
+        : isLookout
+        ? const Offset(-16, 26)
+        : hasHandOnHip
+        ? const Offset(-15, 40)
+        : const Offset(-15, 40);
+    final rightElbow = isSitting
+        ? Offset(isLeaning ? 13 : 15, isLeaning ? 40 : 39)
+        : isCrossedArms
+        ? const Offset(12, 43)
+        : isLookout
+        ? const Offset(17, 38)
+        : hasHandOnHip
+        ? const Offset(16, 39)
+        : const Offset(15, 40);
+    final leftWrist = isSitting
+        ? Offset(isLeaning ? -5 : -13, isLeaning ? 56 : 59)
+        : isCrossedArms
+        ? const Offset(8, 48)
+        : isLookout
+        ? const Offset(-6, 10)
+        : hasHandOnHip
+        ? const Offset(-9, 51)
+        : const Offset(-12, 52);
+    final rightWrist = isSitting
+        ? Offset(isLeaning ? 5 : 13, isLeaning ? 56 : 59)
+        : isCrossedArms
+        ? const Offset(-8, 48)
+        : isLookout
+        ? const Offset(12, 52)
+        : hasHandOnHip
+        ? const Offset(7, 49)
+        : const Offset(12, 52);
+
+    final leftKnee = isSitting
+        ? Offset(isLeaning ? -13 : -18, 64.5)
+        : pose.poseVariant == PoseVariant.oneLeg
+        ? const Offset(-13, 72)
+        : isWalking
+        ? const Offset(-15, 70)
+        : const Offset(-7, 74);
+    final rightKnee = isSitting
+        ? Offset(isLeaning ? 13 : 18, 64.5)
+        : pose.poseVariant == PoseVariant.oneLeg
+        ? const Offset(10, 74)
+        : isWalking
+        ? const Offset(16, 68)
+        : const Offset(7, 74);
+    final leftAnkle = isSitting
+        ? Offset(isLeaning ? 18 : -22, isLeaning ? 91 : 91)
+        : pose.poseVariant == PoseVariant.oneLeg
+        ? const Offset(-18, 96)
+        : isWalking
+        ? const Offset(-24, 91)
+        : const Offset(-10, 96);
+    final rightAnkle = isSitting
+        ? Offset(isLeaning ? 18 : 22, 91)
+        : pose.poseVariant == PoseVariant.oneLeg
+        ? const Offset(12, 96)
+        : isWalking
+        ? const Offset(9, 91)
+        : const Offset(10, 96);
+
+    return _normalizePoints({
+      'leftShoulder': const Offset(-10, 27),
+      'rightShoulder': const Offset(10, 27),
+      'leftElbow': leftElbow,
+      'rightElbow': rightElbow,
+      'leftWrist': leftWrist,
+      'rightWrist': rightWrist,
+      'leftHip': const Offset(-5, 51),
+      'rightHip': const Offset(5, 51),
+      'leftKnee': leftKnee,
+      'rightKnee': rightKnee,
+      'leftAnkle': leftAnkle,
+      'rightAnkle': rightAnkle,
+    });
+  }
 
   static Map<String, Offset>? customLandmarksFromPose(Pose pose) {
     final points = <String, Offset>{};
@@ -123,11 +231,17 @@ class PoseMatchingService {
     int matchThreshold = 85,
   }) {
     if (!supports(target)) {
-      return const PoseMatchResult(
+      final isGroupPose =
+          target.style == PoseStyle.couple ||
+          target.style == PoseStyle.family ||
+          target.style == PoseStyle.group;
+      return PoseMatchResult(
         isSupported: false,
         isMatched: false,
         score: 0,
-        feedback: 'AI thử nghiệm hiện hỗ trợ dáng đứng và tay đặt bên hông.',
+        feedback: isGroupPose
+            ? 'AI hiện chỉ theo dõi một người. Mẫu đôi/nhóm có thể căn thủ công bằng khung mẫu.'
+            : 'Dáng mẫu này chưa được hỗ trợ căn tự động.',
       );
     }
     if (pose == null) {
@@ -141,6 +255,66 @@ class PoseMatchingService {
 
     if (target.isCustom) {
       return _evaluateCustom(pose, target, matchThreshold);
+    }
+
+    if (target.style == PoseStyle.standing &&
+        target.poseVariant == PoseVariant.relaxed) {
+      final landmarks = pose.landmarks;
+      final leftElbow = _jointAngle(
+        landmarks,
+        PoseLandmarkType.leftShoulder,
+        PoseLandmarkType.leftElbow,
+        PoseLandmarkType.leftWrist,
+      );
+      final rightElbow = _jointAngle(
+        landmarks,
+        PoseLandmarkType.rightShoulder,
+        PoseLandmarkType.rightElbow,
+        PoseLandmarkType.rightWrist,
+      );
+      return _evaluateStanding(
+        landmarks,
+        leftElbow,
+        rightElbow,
+        matchThreshold,
+      );
+    }
+
+    if (target.style == PoseStyle.handOnHip) {
+      final landmarks = pose.landmarks;
+      final leftElbow = _jointAngle(
+        landmarks,
+        PoseLandmarkType.leftShoulder,
+        PoseLandmarkType.leftElbow,
+        PoseLandmarkType.leftWrist,
+      );
+      final rightElbow = _jointAngle(
+        landmarks,
+        PoseLandmarkType.rightShoulder,
+        PoseLandmarkType.rightElbow,
+        PoseLandmarkType.rightWrist,
+      );
+      return _evaluateHandOnHip(
+        landmarks,
+        leftElbow,
+        rightElbow,
+        matchThreshold,
+      );
+    }
+
+    final referenceLandmarks = _builtInLandmarks(target);
+    if (referenceLandmarks != null) {
+      final referencePose = PoseItem(
+        id: target.id,
+        title: target.title,
+        description: target.description,
+        category: target.category,
+        style: target.style,
+        customLandmarks: referenceLandmarks,
+        landmarksAreViewerRelative: true,
+        poseVariant: target.poseVariant,
+      );
+      return _evaluateCustom(pose, referencePose, matchThreshold);
     }
 
     final landmarks = pose.landmarks;
@@ -157,14 +331,6 @@ class PoseMatchingService {
       PoseLandmarkType.rightWrist,
     );
 
-    if (target.style == PoseStyle.handOnHip) {
-      return _evaluateHandOnHip(
-        landmarks,
-        leftElbow,
-        rightElbow,
-        matchThreshold,
-      );
-    }
     return _evaluateStanding(landmarks, leftElbow, rightElbow, matchThreshold);
   }
 
@@ -285,7 +451,7 @@ class PoseMatchingService {
       score: score,
       feedback: isMatched
           ? 'Dáng gần khớp ảnh mẫu, hãy giữ ổn định!'
-          : 'Điều chỉnh tay và chân theo khung dáng mờ.',
+          : 'Khung xương là dáng hiện tại; mũi tên chỉ khớp cần chỉnh.',
       corrections: corrections,
     );
   }

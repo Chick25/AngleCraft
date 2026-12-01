@@ -23,6 +23,12 @@ void main() {
       ),
       targetTiltDegrees: -12,
       isFavorite: true,
+      zoomLevel: 1.8,
+      exposureOffset: 0.7,
+      cameraAspect: '1:1',
+      flashMode: 'auto',
+      timerSeconds: 3,
+      lensDirection: 'front',
     );
 
     final restored = SavedAngle.fromMap(angle.toMap());
@@ -43,6 +49,12 @@ void main() {
     expect(restored.ghostTransform.rotation, 0.2);
     expect(restored.targetTiltDegrees, -12);
     expect(restored.isFavorite, isTrue);
+    expect(restored.zoomLevel, 1.8);
+    expect(restored.exposureOffset, 0.7);
+    expect(restored.cameraAspect, '1:1');
+    expect(restored.flashMode, 'auto');
+    expect(restored.timerSeconds, 3);
+    expect(restored.lensDirection, 'front');
   });
 
   test('old or partial values get safe visual defaults', () {

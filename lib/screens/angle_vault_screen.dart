@@ -16,6 +16,7 @@ class AngleVaultScreen extends StatefulWidget {
 class _AngleVaultScreenState extends State<AngleVaultScreen> {
   late Future<List<SavedAngle>> _anglesFuture;
   bool _favoritesOnly = false;
+  String _searchQuery = '';
 
   @override
   void initState() {
@@ -146,53 +147,79 @@ class _AngleVaultScreenState extends State<AngleVaultScreen> {
           ),
         ],
       ),
-      body: FutureBuilder<List<SavedAngle>>(
-        future: _anglesFuture,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return _MessageState(
-              message: 'Không thể tải Angle Vault: ${snapshot.error}',
-              actionLabel: 'Thử lại',
-              onAction: _reload,
-            );
-          }
-          if (!snapshot.hasData) {
-            return const Center(
-              child: CircularProgressIndicator(color: Colors.yellowAccent),
-            );
-          }
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: TextField(
+              onChanged: (value) => setState(() => _searchQuery = value),
+              decoration: const InputDecoration(
+                hintText: 'Tìm tên góc hoặc kiểu lưới',
+                prefixIcon: Icon(Icons.search),
+              ),
+            ),
+          ),
+          Expanded(
+            child: FutureBuilder<List<SavedAngle>>(
+              future: _anglesFuture,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return _MessageState(
+                    message: 'Không thể tải Angle Vault: ${snapshot.error}',
+                    actionLabel: 'Thử lại',
+                    onAction: _reload,
+                  );
+                }
+                if (!snapshot.hasData) {
+                  return const Center(
+                    child: CircularProgressIndicator(
+                      color: Colors.yellowAccent,
+                    ),
+                  );
+                }
 
-          final angles = snapshot.data!
-              .where((angle) => !_favoritesOnly || angle.isFavorite)
-              .toList();
-          if (angles.isEmpty) {
-            return _MessageState(
-              message: _favoritesOnly
-                  ? 'Chưa có góc chụp yêu thích.'
-                  : 'Chưa có góc chụp nào được lưu.\nChụp ảnh và chọn “Lưu góc” để thêm vào đây.',
-              actionLabel: _favoritesOnly ? 'Xem tất cả' : null,
-              onAction: _favoritesOnly
-                  ? () => setState(() => _favoritesOnly = false)
-                  : null,
-            );
-          }
+                final query = _searchQuery.trim().toLowerCase();
+                final angles = snapshot.data!
+                    .where((angle) => !_favoritesOnly || angle.isFavorite)
+                    .where(
+                      (angle) =>
+                          query.isEmpty ||
+                          angle.name.toLowerCase().contains(query) ||
+                          angle.gridType.toLowerCase().contains(query),
+                    )
+                    .toList();
+                if (angles.isEmpty) {
+                  return _MessageState(
+                    message: _favoritesOnly
+                        ? 'Chưa có góc chụp yêu thích.'
+                        : 'Chưa có góc chụp nào được lưu.\nChụp ảnh và chọn “Lưu góc” để thêm vào đây.',
+                    actionLabel: _favoritesOnly ? 'Xem tất cả' : null,
+                    onAction: _favoritesOnly
+                        ? () => setState(() => _favoritesOnly = false)
+                        : null,
+                  );
+                }
 
-          return ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-            itemCount: angles.length,
-            separatorBuilder: (context, index) => const SizedBox(height: 12),
-            itemBuilder: (context, index) {
-              final angle = angles[index];
-              return _AngleCard(
-                angle: angle,
-                onPreview: () => _showPreview(angle),
-                onFavorite: () => _toggleFavorite(angle),
-                onDelete: () => _deleteAngle(angle),
-                onLoad: () => Navigator.pop(context, angle),
-              );
-            },
-          );
-        },
+                return ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                  itemCount: angles.length,
+                  separatorBuilder: (context, index) =>
+                      const SizedBox(height: 12),
+                  itemBuilder: (context, index) {
+                    final angle = angles[index];
+                    return _AngleCard(
+                      angle: angle,
+                      onPreview: () => _showPreview(angle),
+                      onFavorite: () => _toggleFavorite(angle),
+                      onDelete: () => _deleteAngle(angle),
+                      onLoad: () => Navigator.pop(context, angle),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

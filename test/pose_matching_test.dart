@@ -29,11 +29,19 @@ void main() {
     PoseLandmarkType.leftHip: const (44, 100),
     PoseLandmarkType.rightHip: const (56, 100),
   });
+  const relaxedStandingTarget = PoseItem(
+    id: 'relaxed-standing-test',
+    title: 'Đứng thẳng',
+    description: 'Đứng thẳng với tay thả lỏng.',
+    category: PoseCategory.individualMale,
+    style: PoseStyle.standing,
+    poseVariant: PoseVariant.relaxed,
+  );
 
   test('matches a relaxed standing pose', () {
     final result = PoseMatchingService.evaluate(
       standingPose,
-      samplePoses.firstWhere((pose) => pose.style == PoseStyle.standing),
+      relaxedStandingTarget,
     );
 
     expect(result.isSupported, isTrue);
@@ -55,7 +63,7 @@ void main() {
 
     final result = PoseMatchingService.evaluate(
       incompletePose,
-      samplePoses.firstWhere((pose) => pose.style == PoseStyle.standing),
+      relaxedStandingTarget,
     );
 
     expect(result.isMatched, isFalse);
@@ -136,6 +144,55 @@ void main() {
 
     expect(result.isSupported, isFalse);
     expect(result.isMatched, isFalse);
+    expect(result.feedback, contains('chỉ theo dõi một người'));
+  });
+
+  test('supports single-person sitting and travel catalog poses', () {
+    final sitting = PoseMatchingService.evaluate(
+      standingPose,
+      samplePoses.firstWhere((pose) => pose.style == PoseStyle.sitting),
+    );
+    final travel = PoseMatchingService.evaluate(
+      standingPose,
+      samplePoses.firstWhere((pose) => pose.style == PoseStyle.travel),
+    );
+    final crossedArms = PoseMatchingService.evaluate(
+      standingPose,
+      samplePoses.firstWhere(
+        (pose) => pose.poseVariant == PoseVariant.crossedArms,
+      ),
+    );
+
+    expect(sitting.isSupported, isTrue);
+    expect(travel.isSupported, isTrue);
+    expect(crossedArms.isSupported, isTrue);
+  });
+
+  test('matches the built-in crossed-arms pose against detected landmarks', () {
+    final detectedPose = _createPose({
+      PoseLandmarkType.leftShoulder: const (10, 27),
+      PoseLandmarkType.rightShoulder: const (-10, 27),
+      PoseLandmarkType.leftElbow: const (12, 43),
+      PoseLandmarkType.rightElbow: const (-12, 43),
+      PoseLandmarkType.leftWrist: const (-8, 48),
+      PoseLandmarkType.rightWrist: const (8, 48),
+      PoseLandmarkType.leftHip: const (5, 51),
+      PoseLandmarkType.rightHip: const (-5, 51),
+      PoseLandmarkType.leftKnee: const (7, 74),
+      PoseLandmarkType.rightKnee: const (-7, 74),
+      PoseLandmarkType.leftAnkle: const (10, 96),
+      PoseLandmarkType.rightAnkle: const (-10, 96),
+    });
+
+    final result = PoseMatchingService.evaluate(
+      detectedPose,
+      samplePoses.firstWhere(
+        (pose) => pose.poseVariant == PoseVariant.crossedArms,
+      ),
+    );
+
+    expect(result.isMatched, isTrue);
+    expect(result.score, 100);
   });
 
   test('asks the user to enter the frame when no pose is detected', () {
@@ -347,6 +404,7 @@ void main() {
 
     expect(result.isMatched, isFalse);
     expect(result.score, lessThan(80));
+    expect(result.feedback, contains('mũi tên'));
   });
 
   test('requires the target shoulder and hip landmarks for a custom match', () {
