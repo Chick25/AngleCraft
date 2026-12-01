@@ -16,6 +16,23 @@ enum PoseMatchDifficulty {
   const PoseMatchDifficulty(this.threshold, this.label);
 }
 
+class PoseMatchStreak {
+  final int requiredFrames;
+  int _count = 0;
+
+  PoseMatchStreak({this.requiredFrames = 3}) : assert(requiredFrames > 0);
+
+  int get count => _count;
+  bool get isMatched => _count >= requiredFrames;
+
+  bool update(bool matched) {
+    _count = matched ? (_count + 1).clamp(0, requiredFrames).toInt() : 0;
+    return isMatched;
+  }
+
+  void reset() => _count = 0;
+}
+
 class PoseMatchResult {
   final bool isSupported;
   final bool isMatched;
@@ -30,6 +47,14 @@ class PoseMatchResult {
     required this.feedback,
     this.corrections = const [],
   });
+
+  PoseMatchResult withScore(int value) => PoseMatchResult(
+    isSupported: isSupported,
+    isMatched: isMatched,
+    score: value,
+    feedback: feedback,
+    corrections: corrections,
+  );
 }
 
 class JointCorrection {
@@ -50,9 +75,14 @@ class JointCorrection {
         ? 'phải'
         : '';
     final name = switch (joint) {
+      PoseLandmarkType.leftShoulder || PoseLandmarkType.rightShoulder => 'Vai',
       PoseLandmarkType.leftElbow || PoseLandmarkType.rightElbow => 'Khuỷu tay',
       PoseLandmarkType.leftWrist || PoseLandmarkType.rightWrist => 'Cổ tay',
+      PoseLandmarkType.leftHip || PoseLandmarkType.rightHip => 'Hông',
       PoseLandmarkType.leftKnee || PoseLandmarkType.rightKnee => 'Đầu gối',
+      PoseLandmarkType.leftAnkle ||
+      PoseLandmarkType.rightAnkle => 'Mắt cá chân',
+      PoseLandmarkType.nose => 'Mũi',
       _ => 'Khớp',
     };
     return side.isEmpty ? name : '$name $side';
@@ -61,8 +91,8 @@ class JointCorrection {
 
 class PoseMatchingService {
   static const _confidenceThreshold = 0.5;
-  static const _minimumCustomLandmarkCount = 6;
-  static const _minimumCustomCoverage = 0.6;
+  static const _minimumCustomLandmarkCount = 8;
+  static const _minimumCustomCoverage = 0.8;
   static const _customScoreDistance = 0.18;
   static const _bodyLandmarks = [
     PoseLandmarkType.leftShoulder,
@@ -93,13 +123,39 @@ class PoseMatchingService {
     PoseLandmarkType.rightAnkle: PoseLandmarkType.leftAnkle,
   };
 
-  static bool supports(PoseItem pose) =>
-      pose.isCustom ||
-      pose.style == PoseStyle.standing ||
-      pose.style == PoseStyle.handOnHip ||
-      pose.style == PoseStyle.sitting ||
-      pose.style == PoseStyle.walking ||
-      pose.style == PoseStyle.travel;
+  static bool supports(PoseItem pose) {
+    if (pose.id.startsWith('custom-') && !pose.isCustom) return false;
+    if (pose.isCustom) {
+      final landmarks = pose.customLandmarks;
+      if (landmarks == null ||
+          landmarks.length < _minimumCustomLandmarkCount ||
+          !landmarks.containsKey(PoseLandmarkType.leftShoulder.name) ||
+          !landmarks.containsKey(PoseLandmarkType.rightShoulder.name) ||
+          !landmarks.containsKey(PoseLandmarkType.leftHip.name) ||
+          !landmarks.containsKey(PoseLandmarkType.rightHip.name)) {
+        return false;
+      }
+      if (landmarks.keys.any(
+        (name) => !PoseLandmarkType.values.any((type) => type.name == name),
+      )) {
+        return false;
+      }
+      if (landmarks.values.any(
+        (point) => !point.dx.isFinite || !point.dy.isFinite,
+      )) {
+        return false;
+      }
+      final width = _range(landmarks.values, (point) => point.dx);
+      final height = _range(landmarks.values, (point) => point.dy);
+      return math.sqrt(width * width + height * height) > 1e-6;
+    }
+
+    return pose.style == PoseStyle.standing ||
+        pose.style == PoseStyle.handOnHip ||
+        pose.style == PoseStyle.sitting ||
+        pose.style == PoseStyle.walking ||
+        pose.style == PoseStyle.travel;
+  }
 
   static Map<String, Offset>? _builtInLandmarks(PoseItem pose) {
     if (pose.style == PoseStyle.couple ||
@@ -229,6 +285,7 @@ class PoseMatchingService {
     Pose? pose,
     PoseItem target, {
     int matchThreshold = 85,
+    bool swapViewerRelativeSides = true,
   }) {
     if (!supports(target)) {
       final isGroupPose =
@@ -239,7 +296,9 @@ class PoseMatchingService {
         isSupported: false,
         isMatched: false,
         score: 0,
-        feedback: isGroupPose
+        feedback: target.isCustom || target.id.startsWith('custom-')
+            ? 'Dáng tùy chỉnh thiếu khớp hợp lệ. Hãy kiểm tra hoặc tạo lại mẫu.'
+            : isGroupPose
             ? 'AI hiện chỉ theo dõi một người. Mẫu đôi/nhóm có thể căn thủ công bằng khung mẫu.'
             : 'Dáng mẫu này chưa được hỗ trợ căn tự động.',
       );
@@ -254,7 +313,12 @@ class PoseMatchingService {
     }
 
     if (target.isCustom) {
-      return _evaluateCustom(pose, target, matchThreshold);
+      return _evaluateCustom(
+        pose,
+        target,
+        matchThreshold,
+        swapViewerRelativeSides: swapViewerRelativeSides,
+      );
     }
 
     if (target.style == PoseStyle.standing &&
@@ -314,7 +378,12 @@ class PoseMatchingService {
         landmarksAreViewerRelative: true,
         poseVariant: target.poseVariant,
       );
-      return _evaluateCustom(pose, referencePose, matchThreshold);
+      return _evaluateCustom(
+        pose,
+        referencePose,
+        matchThreshold,
+        swapViewerRelativeSides: swapViewerRelativeSides,
+      );
     }
 
     final landmarks = pose.landmarks;
@@ -337,13 +406,15 @@ class PoseMatchingService {
   static PoseMatchResult _evaluateCustom(
     Pose pose,
     PoseItem target,
-    int matchThreshold,
-  ) {
+    int matchThreshold, {
+    required bool swapViewerRelativeSides,
+  }) {
     final targetLandmarks = target.customLandmarks!;
     final matchedPoints = <String, (Offset, Offset)>{};
     for (final entry in targetLandmarks.entries) {
       final type = PoseLandmarkType.values.byName(entry.key);
-      final detectedType = target.landmarksAreViewerRelative
+      final detectedType =
+          target.landmarksAreViewerRelative && swapViewerRelativeSides
           ? _oppositeSideLandmarks[type] ?? type
           : type;
       final detected = pose.landmarks[detectedType];
@@ -380,7 +451,8 @@ class PoseMatchingService {
         isSupported: true,
         isMatched: false,
         score: 0,
-        feedback: 'Đưa đủ các khớp chính của dáng mẫu vào khung hình.',
+        feedback:
+            'Đưa toàn bộ cơ thể vào khung hình; giữ rõ hai vai, hông và các khớp cần thiết.',
       );
     }
 
@@ -418,7 +490,7 @@ class PoseMatchingService {
     final score = (100 * (1 - meanDistance / _customScoreDistance))
         .round()
         .clamp(0, 100);
-    final isMatched = score >= matchThreshold;
+    final isMatched = score >= matchThreshold.clamp(0, 100);
     final corrections = <JointCorrection>[];
     if (!isMatched && alignmentScale > 0) {
       for (final entry in matchedPoints.entries) {
@@ -426,7 +498,8 @@ class PoseMatchingService {
         final normalizedDistance = difference.distance / targetDiagonal;
         if (normalizedDistance < 0.008) continue;
         final type = PoseLandmarkType.values.byName(entry.key);
-        final detectedType = target.landmarksAreViewerRelative
+        final detectedType =
+            target.landmarksAreViewerRelative && swapViewerRelativeSides
             ? _oppositeSideLandmarks[type] ?? type
             : type;
         corrections.add(
@@ -440,9 +513,7 @@ class PoseMatchingService {
           ),
         );
       }
-      corrections.sort(
-        (first, second) => first.proximity.compareTo(second.proximity),
-      );
+      _sortCorrections(corrections);
     }
 
     return PoseMatchResult(
@@ -450,7 +521,7 @@ class PoseMatchingService {
       isMatched: isMatched,
       score: score,
       feedback: isMatched
-          ? 'Dáng gần khớp ảnh mẫu, hãy giữ ổn định!'
+          ? 'Dáng đã khớp ảnh mẫu. Hãy giữ nguyên tư thế.'
           : 'Khung xương là dáng hiện tại; mũi tên chỉ khớp cần chỉnh.',
       corrections: corrections,
     );
@@ -520,6 +591,15 @@ class PoseMatchingService {
     return values.reduce(math.max) - values.reduce(math.min);
   }
 
+  static void _sortCorrections(List<JointCorrection> corrections) {
+    corrections.sort((first, second) {
+      final proximityOrder = first.proximity.compareTo(second.proximity);
+      return proximityOrder != 0
+          ? proximityOrder
+          : first.joint.index.compareTo(second.joint.index);
+    });
+  }
+
   static Map<String, Offset> _normalizePoints(Map<String, Offset> points) {
     final minX = points.values.map((point) => point.dx).reduce(math.min);
     final maxX = points.values.map((point) => point.dx).reduce(math.max);
@@ -578,7 +658,7 @@ class PoseMatchingService {
     final elbowScore = _angleScore(elbows, 165, 35);
     final kneeScore = _angleScore(knees, 180, 35);
     final score = ((elbowScore + kneeScore) / 2).round();
-    final isMatched = score >= matchThreshold;
+    final isMatched = score >= matchThreshold.clamp(0, 100);
     final corrections = <JointCorrection>[];
     if (!isMatched) {
       corrections.addAll(
@@ -609,9 +689,7 @@ class PoseMatchingService {
           ),
         ].whereType<JointCorrection>(),
       );
-      corrections.sort(
-        (first, second) => first.proximity.compareTo(second.proximity),
-      );
+      _sortCorrections(corrections);
     }
 
     return PoseMatchResult(
@@ -672,8 +750,17 @@ class PoseMatchingService {
         rightElbow <= 155 &&
         rightWristNearHip;
     final validArms = [leftElbow, rightElbow].whereType<double>().toList();
+    final hasBothTorsoSides = [
+      PoseLandmarkType.leftShoulder,
+      PoseLandmarkType.rightShoulder,
+      PoseLandmarkType.leftHip,
+      PoseLandmarkType.rightHip,
+    ].every((type) => _point(landmarks, type) != null);
 
-    if (validArms.isEmpty || torsoLength == null || torsoLength == 0) {
+    if (validArms.isEmpty ||
+        !hasBothTorsoSides ||
+        torsoLength == null ||
+        torsoLength == 0) {
       return const PoseMatchResult(
         isSupported: true,
         isMatched: false,
@@ -755,16 +842,14 @@ class PoseMatchingService {
           }
         }
       }
-      corrections.sort(
-        (first, second) => first.proximity.compareTo(second.proximity),
-      );
+      _sortCorrections(corrections);
     }
 
     return PoseMatchResult(
       isSupported: true,
-      isMatched: score >= matchThreshold,
+      isMatched: score >= matchThreshold.clamp(0, 100),
       score: score,
-      feedback: score >= matchThreshold
+      feedback: score >= matchThreshold.clamp(0, 100)
           ? 'Đẹp rồi! Giữ tay ở hông.'
           : 'Gập một tay và đưa bàn tay về phía hông.',
       corrections: corrections,

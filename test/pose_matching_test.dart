@@ -5,6 +5,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
 
 void main() {
+  test('requires consecutive matches and resets the match streak', () {
+    final streak = PoseMatchStreak(requiredFrames: 3);
+
+    expect(streak.update(true), isFalse);
+    expect(streak.update(true), isFalse);
+    expect(streak.count, 2);
+    expect(streak.update(false), isFalse);
+    expect(streak.count, 0);
+    expect(streak.update(true), isFalse);
+    expect(streak.update(true), isFalse);
+    expect(streak.update(true), isTrue);
+    streak.reset();
+    expect(streak.isMatched, isFalse);
+    expect(streak.count, 0);
+  });
+
   final standingPose = _createPose({
     PoseLandmarkType.leftShoulder: const (40, 40),
     PoseLandmarkType.rightShoulder: const (60, 40),
@@ -91,6 +107,19 @@ void main() {
     expect(result.feedback, contains('đưa bàn tay về phía hông'));
     expect(result.corrections, isNotEmpty);
     expect(result.corrections.first.label, contains('Cổ tay'));
+    final wristCorrection = result.corrections.first;
+    final wrist = standingPose.landmarks[wristCorrection.joint]!;
+    final matchingHip =
+        standingPose.landmarks[wristCorrection.joint ==
+                PoseLandmarkType.leftWrist
+            ? PoseLandmarkType.leftHip
+            : PoseLandmarkType.rightHip]!;
+    final towardHip = Offset(matchingHip.x - wrist.x, matchingHip.y - wrist.y);
+    expect(
+      wristCorrection.delta.dx * towardHip.dx +
+          wristCorrection.delta.dy * towardHip.dy,
+      greaterThan(0),
+    );
   });
 
   test('applies the selected score threshold to custom poses', () {
@@ -296,7 +325,44 @@ void main() {
     expect(result.score, 100);
   });
 
-  test('scores a custom pose when some body landmarks are not visible', () {
+  test('does not swap viewer-relative sides for a mirrored front camera', () {
+    const customPose = PoseItem(
+      id: 'custom-front-camera',
+      title: 'Custom pose',
+      description: 'Viewer-relative pose',
+      category: PoseCategory.travel,
+      style: PoseStyle.standing,
+      landmarksAreViewerRelative: true,
+      customLandmarks: {
+        'leftShoulder': Offset(0.35, 0.2),
+        'rightShoulder': Offset(0.65, 0.2),
+        'leftElbow': Offset(0.25, 0.35),
+        'rightElbow': Offset(0.75, 0.35),
+        'leftWrist': Offset(0.2, 0.5),
+        'rightWrist': Offset(0.8, 0.5),
+        'leftHip': Offset(0.4, 0.52),
+        'rightHip': Offset(0.6, 0.52),
+      },
+    );
+    final detectedPose = _createPose({
+      for (final entry in customPose.customLandmarks!.entries)
+        PoseLandmarkType.values.byName(entry.key): (
+          entry.value.dx * 100,
+          entry.value.dy * 100,
+        ),
+    });
+
+    final result = PoseMatchingService.evaluate(
+      detectedPose,
+      customPose,
+      swapViewerRelativeSides: false,
+    );
+
+    expect(result.isMatched, isTrue);
+    expect(result.score, 100);
+  });
+
+  test('does not score a custom pose when too many landmarks are missing', () {
     const customPose = PoseItem(
       id: 'custom-partial',
       title: 'Custom pose',
@@ -340,9 +406,95 @@ void main() {
 
     final result = PoseMatchingService.evaluate(detectedPose, customPose);
 
-    expect(result.isMatched, isTrue);
-    expect(result.score, 100);
+    expect(result.isSupported, isTrue);
+    expect(result.isMatched, isFalse);
+    expect(result.score, 0);
+    expect(result.feedback, contains('Đưa toàn bộ cơ thể'));
   });
+
+  test(
+    'rejects custom poses with insufficient or invalid target landmarks',
+    () {
+      const emptyPose = PoseItem(
+        id: 'custom-empty',
+        title: 'Empty',
+        description: 'No usable landmarks',
+        category: PoseCategory.travel,
+        style: PoseStyle.standing,
+        customLandmarks: {},
+      );
+      const missingPose = PoseItem(
+        id: 'custom-missing',
+        title: 'Missing',
+        description: 'No target data',
+        category: PoseCategory.travel,
+        style: PoseStyle.standing,
+      );
+      const malformedPose = PoseItem(
+        id: 'custom-malformed',
+        title: 'Malformed',
+        description: 'Unknown landmark name',
+        category: PoseCategory.travel,
+        style: PoseStyle.standing,
+        customLandmarks: {
+          'leftShoulder': Offset(0.2, 0.1),
+          'rightShoulder': Offset(0.8, 0.1),
+          'leftHip': Offset(0.3, 0.5),
+          'rightHip': Offset(0.7, 0.5),
+          'leftElbow': Offset(0.1, 0.3),
+          'rightElbow': Offset(0.9, 0.3),
+          'leftWrist': Offset(0.1, 0.4),
+          'notAJoint': Offset(0.9, 0.4),
+        },
+      );
+
+      for (final target in [emptyPose, missingPose, malformedPose]) {
+        final result = PoseMatchingService.evaluate(standingPose, target);
+        expect(PoseMatchingService.supports(target), isFalse);
+        expect(result.isSupported, isFalse);
+        expect(result.score, 0);
+        expect(result.isMatched, isFalse);
+      }
+    },
+  );
+
+  test(
+    'does not score a custom pose when required landmarks have low confidence',
+    () {
+      final targetLandmarks = PoseMatchingService.customLandmarksFromPose(
+        standingPose,
+      )!;
+      final target = PoseItem(
+        id: 'low-confidence-target',
+        title: 'Target',
+        description: 'Confidence test',
+        category: PoseCategory.travel,
+        style: PoseStyle.standing,
+        customLandmarks: targetLandmarks,
+      );
+      final pose = _createPose(
+        {
+          for (final entry in targetLandmarks.entries)
+            PoseLandmarkType.values.byName(entry.key): (
+              entry.value.dx * 100,
+              entry.value.dy * 100,
+            ),
+        },
+        lowConfidence: {
+          PoseLandmarkType.leftKnee,
+          PoseLandmarkType.rightKnee,
+          PoseLandmarkType.leftAnkle,
+          PoseLandmarkType.rightAnkle,
+        },
+      );
+
+      final result = PoseMatchingService.evaluate(pose, target);
+
+      expect(result.isMatched, isFalse);
+      expect(result.score, 0);
+      expect(result.feedback, contains('Đưa toàn bộ cơ thể'));
+    },
+  );
 
   test('matches a custom pose when the person is scaled and repositioned', () {
     final target = PoseItem(
@@ -432,7 +584,7 @@ void main() {
 
     expect(result.isMatched, isFalse);
     expect(result.score, 0);
-    expect(result.feedback, contains('khớp chính'));
+    expect(result.feedback, contains('Đưa toàn bộ cơ thể'));
   });
 
   test('extracts normalized body landmarks from an uploaded-image pose', () {
@@ -519,7 +671,10 @@ void main() {
   });
 }
 
-Pose _createPose(Map<PoseLandmarkType, (double, double)> points) => Pose(
+Pose _createPose(
+  Map<PoseLandmarkType, (double, double)> points, {
+  Set<PoseLandmarkType> lowConfidence = const {},
+}) => Pose(
   landmarks: {
     for (final entry in points.entries)
       entry.key: PoseLandmark(
@@ -527,7 +682,7 @@ Pose _createPose(Map<PoseLandmarkType, (double, double)> points) => Pose(
         x: entry.value.$1,
         y: entry.value.$2,
         z: 0,
-        likelihood: 0.9,
+        likelihood: lowConfidence.contains(entry.key) ? 0.2 : 0.9,
       ),
   },
 );

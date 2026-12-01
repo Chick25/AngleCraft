@@ -35,6 +35,9 @@ hình; nhận diện nhiều người cùng lúc cần một bộ nhận diện 
 Các kết quả nhận diện là gợi ý hình học, không đảm bảo tư thế giống hệt ảnh mẫu
 hay thay thế đánh giá của người chụp. Những kiểu dáng khác trong thư viện là
 hướng dẫn thủ công.
+Pose Assist chỉ chấm điểm khi nhận diện đủ các khớp trọng yếu; trạng thái khớp
+được xác nhận sau ba khung hình liên tiếp. Dáng đôi và dáng nhóm vẫn cần căn
+chỉnh thủ công.
 
 ### Ảnh và cấu hình chụp
 

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
 
 import '../app_theme.dart';
 import '../data/sample_poses.dart';
@@ -104,12 +105,19 @@ class _CameraScreenState extends State<CameraScreen>
   bool _isGridCompositionAssistEnabled = false;
   bool _areCameraSlidersSuspended = false;
   Future<void>? _poseStreamStart;
+  Future<void>? _poseStreamStop;
   DateTime? _lastPoseFrameStartedAt;
   bool _isPoseFrameProcessing = false;
-  int _poseMatchStreak = 0;
+  final PoseMatchStreak _poseMatchStreak = PoseMatchStreak();
+  int _poseSessionRevision = 0;
   DetectedPoseFrame? _detectedPoseFrame;
   int _detectedPoseCount = 0;
   PoseMatchResult? _poseMatchResult;
+  JointCorrection? _primaryPoseCorrection;
+  PoseLandmarkType? _pendingPoseCorrectionJoint;
+  String? _pendingPoseCorrectionDirection;
+  int _pendingPoseCorrectionStreak = 0;
+  final List<int> _recentPoseScores = [];
   String? _poseAssistError;
   SpontaneousPoseAdvice? _spontaneousPoseAdvice;
   SpontaneousPoseCategory _spontaneousPoseCategory =
@@ -184,9 +192,166 @@ class _CameraScreenState extends State<CameraScreen>
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _sensorService.stopListening();
+      if (mounted) {
+        setState(() => _resetPoseMatchSession());
+      }
       final controller = _cameraService.controller;
-      if (controller != null) unawaited(_stopImageStream(controller));
+      if (controller != null) {
+        unawaited(
+          _stopImageStream(controller).catchError((
+            Object error,
+            StackTrace stackTrace,
+          ) {
+            debugPrint(
+              'Không thể dừng luồng camera khi app chuyển nền: $error',
+            );
+          }),
+        );
+      }
     }
+  }
+
+  void _resetPoseMatchSession({bool clearFrame = true}) {
+    _poseSessionRevision++;
+    _poseSuccessTimer?.cancel();
+    _showPoseMatchedToast = false;
+    _poseMatchStreak.reset();
+    _poseMatchResult = null;
+    _detectedPoseCount = 0;
+    _primaryPoseCorrection = null;
+    _pendingPoseCorrectionJoint = null;
+    _pendingPoseCorrectionDirection = null;
+    _pendingPoseCorrectionStreak = 0;
+    _recentPoseScores.clear();
+    if (clearFrame) _detectedPoseFrame = null;
+  }
+
+  PoseMatchResult? _smoothPoseScore(PoseMatchResult? result) {
+    if (result == null || !result.isSupported || result.score == 0) {
+      _recentPoseScores.clear();
+      return result;
+    }
+
+    _recentPoseScores.add(result.score);
+    if (_recentPoseScores.length > 3) _recentPoseScores.removeAt(0);
+    final smoothedScore =
+        (_recentPoseScores.reduce((first, second) => first + second) /
+                _recentPoseScores.length)
+            .round();
+    return result.withScore(smoothedScore);
+  }
+
+  void _updatePrimaryPoseCorrection(PoseMatchResult? result) {
+    if (result == null || result.isMatched || result.corrections.isEmpty) {
+      _primaryPoseCorrection = null;
+      _pendingPoseCorrectionJoint = null;
+      _pendingPoseCorrectionDirection = null;
+      _pendingPoseCorrectionStreak = 0;
+      return;
+    }
+
+    final currentJoint = _primaryPoseCorrection?.joint;
+    if (currentJoint != null) {
+      for (final correction in result.corrections) {
+        if (correction.joint == currentJoint) {
+          final direction = _poseCorrectionDirection(
+            _correctionDeltaOnPreview(correction, _detectedPoseFrame),
+          );
+          if (direction ==
+              _poseCorrectionDirection(
+                _correctionDeltaOnPreview(
+                  _primaryPoseCorrection!,
+                  _detectedPoseFrame,
+                ),
+              )) {
+            _primaryPoseCorrection = correction;
+            _pendingPoseCorrectionJoint = null;
+            _pendingPoseCorrectionDirection = null;
+            _pendingPoseCorrectionStreak = 0;
+            return;
+          }
+          _updateCorrectionCandidate(correction, direction);
+          if (_pendingPoseCorrectionStreak >= 2) {
+            _primaryPoseCorrection = correction;
+            _pendingPoseCorrectionJoint = null;
+            _pendingPoseCorrectionDirection = null;
+            _pendingPoseCorrectionStreak = 0;
+          } else {
+            _primaryPoseCorrection = null;
+          }
+          return;
+        }
+      }
+    }
+
+    final candidate = result.corrections.first;
+    _updateCorrectionCandidate(
+      candidate,
+      _poseCorrectionDirection(
+        _correctionDeltaOnPreview(candidate, _detectedPoseFrame),
+      ),
+    );
+    _primaryPoseCorrection = _pendingPoseCorrectionStreak >= 2
+        ? candidate
+        : null;
+  }
+
+  void _updateCorrectionCandidate(
+    JointCorrection correction,
+    String direction,
+  ) {
+    if (_pendingPoseCorrectionJoint == correction.joint &&
+        _pendingPoseCorrectionDirection == direction) {
+      _pendingPoseCorrectionStreak++;
+    } else {
+      _pendingPoseCorrectionJoint = correction.joint;
+      _pendingPoseCorrectionDirection = direction;
+      _pendingPoseCorrectionStreak = 1;
+    }
+  }
+
+  String _poseCorrectionDirection(Offset delta) {
+    if (delta.dy.abs() > delta.dx.abs() * 1.2) {
+      return delta.dy < 0 ? 'up' : 'down';
+    }
+    if (delta.dx.abs() > delta.dy.abs() * 1.2) {
+      return delta.dx < 0 ? 'left' : 'right';
+    }
+    return 'diagonal:${delta.dx.sign}:${delta.dy.sign}';
+  }
+
+  Offset _correctionDeltaOnPreview(
+    JointCorrection correction,
+    DetectedPoseFrame? frame,
+  ) {
+    if (frame == null) return correction.delta;
+    final horizontalDirection = switch (frame.rotation) {
+      InputImageRotation.rotation270deg => -1.0,
+      InputImageRotation.rotation0deg || InputImageRotation.rotation180deg =>
+        frame.lensDirection == CameraLensDirection.front ? -1.0 : 1.0,
+      InputImageRotation.rotation90deg => 1.0,
+    };
+    return Offset(
+      correction.delta.dx * horizontalDirection,
+      correction.delta.dy,
+    );
+  }
+
+  String _poseCorrectionInstruction(
+    JointCorrection correction,
+    DetectedPoseFrame? frame,
+  ) {
+    final delta = _correctionDeltaOnPreview(correction, frame);
+    final joint = correction.label.toLowerCase();
+    if (delta.dy.abs() > delta.dx.abs() * 1.2) {
+      return delta.dy < 0 ? 'Đưa $joint lên.' : 'Hạ $joint xuống.';
+    }
+    if (delta.dx.abs() > delta.dy.abs() * 1.2) {
+      return delta.dx < 0
+          ? 'Di chuyển $joint sang trái.'
+          : 'Di chuyển $joint sang phải.';
+    }
+    return 'Điều chỉnh nhẹ $joint theo mũi tên.';
   }
 
   static Offset _mapPreviewPointToSensor(
@@ -245,7 +410,7 @@ class _CameraScreenState extends State<CameraScreen>
         _backlightSensitivity = sensitivity;
         _backlightWarningEnabled = warningEnabled;
         _showCaptureNotifications = showCaptureNotifications;
-        _poseMatchStreak = 0;
+        _resetPoseMatchSession();
       });
       if (!showCaptureNotifications) _dismissCaptureNotification();
       await _syncCameraAnalysisStream();
@@ -345,7 +510,14 @@ class _CameraScreenState extends State<CameraScreen>
     _poseSuccessTimer?.cancel();
     _backlightWarningTimer?.cancel();
     _dismissCaptureNotification();
-    unawaited(_releaseCameraResources());
+    unawaited(
+      _releaseCameraResources().catchError((
+        Object error,
+        StackTrace stackTrace,
+      ) {
+        debugPrint('Không thể giải phóng camera: $error');
+      }),
+    );
     _sensorService.stopListening();
     _levelReading.dispose();
     _ghostTransform.dispose();
@@ -354,9 +526,15 @@ class _CameraScreenState extends State<CameraScreen>
 
   Future<void> _releaseCameraResources() async {
     final controller = _cameraService.controller;
-    if (controller != null) await _stopImageStream(controller);
-    await _poseDetectionService.close();
-    await _cameraService.dispose();
+    try {
+      if (controller != null) await _stopImageStream(controller);
+    } finally {
+      try {
+        await _poseDetectionService.close();
+      } finally {
+        await _cameraService.dispose();
+      }
+    }
   }
 
   Future<void> _initCamera() async {
@@ -787,9 +965,8 @@ class _CameraScreenState extends State<CameraScreen>
       _uploadedPoseError = null;
       _ghostTransform.value = const GhostTransform();
       _ghostRevision++;
-      _poseMatchStreak = 0;
+      _resetPoseMatchSession();
       _targetTiltDegrees = pose.recommendedTiltDegrees;
-      _detectedPoseFrame = null;
       _poseMatchResult =
           pose.style == PoseStyle.standing || pose.style == PoseStyle.handOnHip
           ? null
@@ -836,10 +1013,9 @@ class _CameraScreenState extends State<CameraScreen>
       _isGridVisible = angle.isGridVisible;
       _gridType = gridType;
       _ghostRevision++;
-      _poseMatchStreak = 0;
+      _resetPoseMatchSession();
       _targetTiltDegrees =
           angle.targetTiltDegrees ?? pose?.recommendedTiltDegrees;
-      _detectedPoseFrame = null;
       _poseMatchResult = pose == null
           ? null
           : PoseMatchingService.evaluate(null, pose);
@@ -1207,9 +1383,7 @@ class _CameraScreenState extends State<CameraScreen>
       _isPoseAssistEnabled = true;
       _poseAssistError = null;
       _lastPoseFrameStartedAt = null;
-      _poseMatchStreak = 0;
-      _detectedPoseFrame = null;
-      _poseMatchResult = null;
+      _resetPoseMatchSession();
     });
     try {
       await _ensurePoseStream(controller);
@@ -1354,6 +1528,8 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<void> _ensurePoseStream(CameraController controller) async {
+    final pendingStop = _poseStreamStop;
+    if (pendingStop != null) await pendingStop;
     if (controller.value.isStreamingImages) return;
     final pendingStart = _poseStreamStart;
     if (pendingStart != null) {
@@ -1750,12 +1926,14 @@ class _CameraScreenState extends State<CameraScreen>
       setState(() {
         _isPoseAssistEnabled = false;
         _poseAssistError = null;
-        _poseMatchStreak = 0;
-        _poseMatchResult = null;
+        _resetPoseMatchSession(
+          clearFrame:
+              !_isGridCompositionAssistEnabled &&
+              !_isSpontaneousPoseAssistEnabled,
+        );
         if (!_isGridCompositionAssistEnabled &&
             !_isSpontaneousPoseAssistEnabled) {
           _lastPoseFrameStartedAt = null;
-          _detectedPoseFrame = null;
           _gridCompositionAdvice = null;
         }
       });
@@ -1774,9 +1952,7 @@ class _CameraScreenState extends State<CameraScreen>
         _isGridCompositionAssistEnabled = false;
         _poseAssistError = null;
         _lastPoseFrameStartedAt = null;
-        _poseMatchStreak = 0;
-        _detectedPoseFrame = null;
-        _poseMatchResult = null;
+        _resetPoseMatchSession();
         _spontaneousPoseAdvice = null;
         _gridCompositionAdvice = null;
       });
@@ -1792,9 +1968,7 @@ class _CameraScreenState extends State<CameraScreen>
     if (!mounted) return;
     setState(() {
       _lastPoseFrameStartedAt = null;
-      _detectedPoseFrame = null;
-      _poseMatchStreak = 0;
-      _poseMatchResult = null;
+      _resetPoseMatchSession();
       _gridCompositionAdvice = null;
     });
   }
@@ -1808,9 +1982,7 @@ class _CameraScreenState extends State<CameraScreen>
         _isSpontaneousPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
         _lastPoseFrameStartedAt = null;
-        _poseMatchStreak = 0;
-        _detectedPoseFrame = null;
-        _poseMatchResult = null;
+        _resetPoseMatchSession();
         _spontaneousPoseAdvice = null;
         _gridCompositionAdvice = null;
       });
@@ -1830,9 +2002,7 @@ class _CameraScreenState extends State<CameraScreen>
         _isSpontaneousPoseAssistEnabled = false;
         _isGridCompositionAssistEnabled = false;
         _lastPoseFrameStartedAt = null;
-        _poseMatchStreak = 0;
-        _detectedPoseFrame = null;
-        _poseMatchResult = null;
+        _resetPoseMatchSession();
         _spontaneousPoseAdvice = null;
         _gridCompositionAdvice = null;
       });
@@ -1844,7 +2014,21 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  Future<void> _stopImageStream(CameraController controller) async {
+  Future<void> _stopImageStream(CameraController controller) {
+    final pendingStop = _poseStreamStop;
+    if (pendingStop != null) return pendingStop;
+
+    late final Future<void> stop;
+    stop = _stopImageStreamAfterStart(controller).whenComplete(() {
+      if (identical(_poseStreamStop, stop)) _poseStreamStop = null;
+    });
+    _poseStreamStop = stop;
+    return stop;
+  }
+
+  Future<void> _stopImageStreamAfterStart(CameraController controller) async {
+    final pendingStart = _poseStreamStart;
+    if (pendingStart != null) await pendingStart;
     if (controller.value.isStreamingImages) {
       await controller.stopImageStream();
     }
@@ -1854,7 +2038,8 @@ class _CameraScreenState extends State<CameraScreen>
     CameraImage image,
     CameraController controller,
   ) async {
-    final targetPose = _selectedCatalogPose ?? _selectedUploadedPose;
+    final targetPose = _selectedTargetPose;
+    final poseSessionRevision = _poseSessionRevision;
     if (!_shouldAnalyzeCameraFrames || _isPoseFrameProcessing) {
       return;
     }
@@ -1912,14 +2097,23 @@ class _CameraScreenState extends State<CameraScreen>
           frame == null) {
         return;
       }
-      final currentTargetPose = _selectedCatalogPose ?? _selectedUploadedPose;
-      if (_isPoseAssistEnabled && currentTargetPose == null) return;
-      final result = _isPoseAssistEnabled
+      final currentTargetPose = _selectedTargetPose;
+      final poseSessionIsCurrent =
+          _isPoseAssistEnabled &&
+          poseSessionRevision == _poseSessionRevision &&
+          targetPose?.id == currentTargetPose?.id;
+      if (_isPoseAssistEnabled && !poseSessionIsCurrent) return;
+      final result = poseSessionIsCurrent
           ? PoseMatchingService.evaluate(
               frame.pose,
-              currentTargetPose!,
+              targetPose!,
               matchThreshold: _poseDifficulty.threshold,
+              swapViewerRelativeSides:
+                  frame.lensDirection == CameraLensDirection.back,
             )
+          : null;
+      final displayedResult = poseSessionIsCurrent
+          ? _smoothPoseScore(result)
           : null;
       final compositionAdvice = _isGridCompositionAssistEnabled
           ? GridCompositionService.evaluate(frame, _gridType)
@@ -1927,10 +2121,7 @@ class _CameraScreenState extends State<CameraScreen>
       final spontaneousAdvice = _isSpontaneousPoseAssistEnabled
           ? SpontaneousPoseService.evaluate(frame.pose)
           : null;
-      final wasMatched = _poseMatchStreak >= 3;
-      final nextPoseMatchStreak = result?.isMatched == true
-          ? (_poseMatchStreak + 1).clamp(0, 3).toInt()
-          : 0;
+      final wasMatched = _poseMatchStreak.isMatched;
       var stableSpontaneousAdvice = _spontaneousPoseAdvice;
       if (_isSpontaneousPoseAssistEnabled && spontaneousAdvice != null) {
         if (spontaneousAdvice.category == SpontaneousPoseCategory.unknown) {
@@ -1953,14 +2144,20 @@ class _CameraScreenState extends State<CameraScreen>
         }
       }
       setState(() {
-        _detectedPoseFrame = frame;
-        _detectedPoseCount = frame.poses.length;
-        _poseMatchResult = result;
-        _poseMatchStreak = nextPoseMatchStreak;
+        if (poseSessionIsCurrent) {
+          _detectedPoseFrame = frame;
+          _detectedPoseCount = frame.poses.length;
+          _poseMatchResult = displayedResult;
+          _poseMatchStreak.update(result?.isMatched == true);
+          _updatePrimaryPoseCorrection(displayedResult);
+        } else if (!_isPoseAssistEnabled) {
+          _detectedPoseFrame = frame;
+          _detectedPoseCount = frame.poses.length;
+        }
         _gridCompositionAdvice = compositionAdvice;
         _spontaneousPoseAdvice = stableSpontaneousAdvice;
       });
-      if (!wasMatched && nextPoseMatchStreak >= 3) {
+      if (poseSessionIsCurrent && !wasMatched && _poseMatchStreak.isMatched) {
         _showPoseMatchCelebration();
       }
     } catch (error) {
@@ -1975,9 +2172,7 @@ class _CameraScreenState extends State<CameraScreen>
             ? 'Lỗi phân tích chủ thể: $error'
             : null;
         _lastPoseFrameStartedAt = null;
-        _poseMatchStreak = 0;
-        _detectedPoseFrame = null;
-        _poseMatchResult = null;
+        _resetPoseMatchSession();
         _spontaneousPoseAdvice = null;
         _gridCompositionAdvice = null;
       });
@@ -2066,18 +2261,58 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Widget _buildPoseAssistStatus() {
-    final isMatched = _poseMatchStreak >= 3;
-    final color = isMatched ? Colors.greenAccent : Colors.yellowAccent;
+    final isMatched = _poseMatchStreak.isMatched;
     final result = _poseMatchResult;
     final selectedPose = _selectedTargetPose;
+    final isAlmostMatched =
+        !isMatched &&
+        result != null &&
+        result.isSupported &&
+        (result.isMatched || result.score >= _poseDifficulty.threshold - 10);
+    final correction = _primaryPoseCorrection;
     final message =
         _poseAssistError ??
-        (_detectedPoseCount > 1
-            ? 'Nhóm $_detectedPoseCount người · đang căn người chính'
-            : result?.feedback ??
-                  (_detectedPoseFrame == null
-                      ? 'Đang tìm người để so khớp với mẫu.'
-                      : 'Đang phân tích tư thế...'));
+        (isMatched
+            ? 'Hoàn hảo! Giữ nguyên tư thế.'
+            : _detectedPoseFrame == null
+            ? 'Đang nhận diện tư thế...'
+            : _detectedPoseFrame!.pose == null
+            ? 'Đứng vào khung hình để bắt đầu.'
+            : result == null
+            ? 'Đang nhận diện tư thế...'
+            : !result.isSupported || result.score == 0
+            ? result.feedback
+            : isAlmostMatched
+            ? correction == null
+                  ? 'Gần hoàn thành! Giữ nguyên tư thế để xác nhận.'
+                  : 'Gần hoàn thành! ${_poseCorrectionInstruction(correction, _detectedPoseFrame)}'
+            : correction == null
+            ? 'Đang xác nhận điểm cần điều chỉnh...'
+            : _poseCorrectionInstruction(correction, _detectedPoseFrame));
+    final statusTitle = isMatched
+        ? 'ĐÃ KHỚP · SẴN SÀNG CHỤP'
+        : _poseAssistError != null
+        ? 'KHÔNG THỂ NHẬN DIỆN'
+        : _detectedPoseFrame == null
+        ? 'ĐANG NHẬN DIỆN'
+        : _detectedPoseFrame!.pose == null
+        ? 'CHƯA THẤY NGƯỜI'
+        : result == null
+        ? 'ĐANG NHẬN DIỆN'
+        : !result.isSupported
+        ? 'CHƯA HỖ TRỢ'
+        : result.score == 0
+        ? 'CẦN ĐỦ KHỚP'
+        : isAlmostMatched
+        ? 'GẦN KHỚP'
+        : 'ĐANG CĂN DÁNG';
+    final color = isMatched
+        ? Colors.greenAccent
+        : result?.score == 0
+        ? Colors.orangeAccent
+        : isAlmostMatched
+        ? Colors.yellowAccent
+        : Colors.white;
 
     return Container(
       key: const ValueKey('poseAssistStatus'),
@@ -2104,9 +2339,7 @@ class _CameraScreenState extends State<CameraScreen>
                 Text(
                   _showPoseMatchedToast
                       ? 'KHỚP TỐT · SẴN SÀNG CHỤP'
-                      : isMatched
-                      ? 'ĐÃ KHỚP · SẴN SÀNG CHỤP'
-                      : 'CĂN DÁNG · ${selectedPose?.title ?? 'MẪU ĐÃ CHỌN'}',
+                      : '$statusTitle · ${selectedPose?.title ?? 'MẪU ĐÃ CHỌN'}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2123,7 +2356,18 @@ class _CameraScreenState extends State<CameraScreen>
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: Colors.white, fontSize: 11),
                 ),
-                if (result != null && result.isSupported) ...[
+                if (_detectedPoseCount > 1) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    'Có $_detectedPoseCount người; AI chỉ chấm một người.',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white70, fontSize: 10),
+                  ),
+                ],
+                if (result != null &&
+                    result.isSupported &&
+                    result.score > 0) ...[
                   const SizedBox(height: 4),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(4),
@@ -2138,7 +2382,7 @@ class _CameraScreenState extends State<CameraScreen>
               ],
             ),
           ),
-          if (result != null && result.isSupported) ...[
+          if (result != null && result.isSupported && result.score > 0) ...[
             const SizedBox(width: 8),
             Tooltip(
               message: 'Điểm so khớp hình học ước tính, không phải xác suất.',
@@ -2359,12 +2603,13 @@ class _CameraScreenState extends State<CameraScreen>
                             child: PoseSkeletonOverlay(
                               pose: _detectedPoseFrame!.pose!,
                               imageSize: _detectedPoseFrame!.imageSize,
+                              previewAspectRatio: sensorFrameAspectRatio,
                               rotation: _detectedPoseFrame!.rotation,
                               lensDirection: _detectedPoseFrame!.lensDirection,
-                              isMatched: _poseMatchStreak >= 3,
-                              corrections:
-                                  _poseMatchResult?.corrections ??
-                                  const <JointCorrection>[],
+                              isMatched: _poseMatchStreak.isMatched,
+                              corrections: _primaryPoseCorrection == null
+                                  ? const <JointCorrection>[]
+                                  : [_primaryPoseCorrection!],
                               showSkeleton: true,
                             ),
                           ),
@@ -2378,6 +2623,7 @@ class _CameraScreenState extends State<CameraScreen>
                             child: PoseSkeletonOverlay(
                               pose: _detectedPoseFrame!.pose!,
                               imageSize: _detectedPoseFrame!.imageSize,
+                              previewAspectRatio: sensorFrameAspectRatio,
                               rotation: _detectedPoseFrame!.rotation,
                               lensDirection: _detectedPoseFrame!.lensDirection,
                               isMatched: false,
@@ -2508,7 +2754,7 @@ class _CameraScreenState extends State<CameraScreen>
                                         icon: Icon(
                                           Icons.center_focus_strong,
                                           color: _isPoseAssistEnabled
-                                              ? (_poseMatchStreak >= 3
+                                              ? (_poseMatchStreak.isMatched
                                                     ? Colors.greenAccent
                                                     : Colors.yellowAccent)
                                               : Colors.white,
